@@ -51,8 +51,10 @@ int main(int argc, char *argv[])
     std::string inputPath;
     std::string outDir;
 
-    int argIndex = 1;
-    for (; argIndex < argc; ++argIndex)
+    // Flags and positional arguments may be interleaved:
+    // first non-flag is the input path, second is the optional output dir.
+    int positionalsSeen = 0;
+    for (int argIndex = 1; argIndex < argc; ++argIndex)
     {
         std::string a = argv[argIndex];
         if (a == "-h" || a == "--help")
@@ -75,24 +77,35 @@ int main(int argc, char *argv[])
             options.config_file = configFilePath.c_str();
             continue;
         }
-
-        // First non-flag argument is input path
-        break;
+        if (a.rfind("-", 0) == 0)
+        {
+            std::cerr << "[Error] Unknown option: " << a << "\n";
+            PrintUsage();
+            return 1;
+        }
+        if (positionalsSeen == 0)
+        {
+            inputPath = a;
+            options.input_path = inputPath.c_str();
+        }
+        else if (positionalsSeen == 1)
+        {
+            outDir = a;
+            options.output_dir = outDir.c_str();
+        }
+        else
+        {
+            std::cerr << "[Error] Too many positional arguments\n";
+            PrintUsage();
+            return 1;
+        }
+        ++positionalsSeen;
     }
 
-    if (argIndex >= argc)
+    if (positionalsSeen < 1)
     {
         PrintUsage();
         return 1;
-    }
-
-    inputPath = argv[argIndex++];
-    options.input_path = inputPath.c_str();
-
-    if (argIndex < argc)
-    {
-        outDir = argv[argIndex++];
-        options.output_dir = outDir.c_str();
     }
 
     char errBuf[1024] = {0};
