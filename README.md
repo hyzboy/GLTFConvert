@@ -242,7 +242,7 @@ struct PBRMaterial : Material {
 │  - ExportImages        │  → 图像文件（复制或 TexConv 转换）
 │  - BuildSceneExportData│  构建场景导出数据
 │  - WriteSceneJson      │  → .json
-│  - WriteScenePack      │  → .scene 二进制
+│  - WriteModelPack      │  → .model 二进制
 └────────────────────────┘
 ```
 
@@ -262,7 +262,7 @@ struct PBRMaterial : Material {
 | Mesh | `<meshName>.mesh` 或 `mesh.<index>.mesh` | `Body.mesh` |
 | 图像 | `<baseName>.<imgName>.<ext>` / 无名图 `<baseName>.image.<index>[.<Usage>].<ext>`，TexConv 直出同名 `.Tex2D` | `Sword.Albedo.png` → `Sword.Albedo.Tex2D` |
 | 场景 JSON | `<baseName>.<sceneName>.json` | `Sword.Scene.json` |
-| 场景 Pack | `<baseName>.<sceneName>.scene` | `Sword.Scene.scene` |
+| 模型 Pack | `<baseName>.<sceneName>.model`（单场景无 sceneName 段：`<baseName>.model`） | `Sword.model` |
 
 名称会经过 `SanitizeName()` 清理（去除非法字符）。
 
@@ -296,7 +296,7 @@ asset = "FlightHelmet.image.2.BaseColor.Tex2D"
 auto_mipmaps = true
 ```
 
-材质名匹配依赖 `.scene` MaterialTable（tag 9）中保留的 `<base>.<idx>.<matName>.material`
+材质名匹配依赖 `.model` MaterialTable 中保留的 `<base>.<idx>.<matName>.material`
 文件名字符串（文件本身不再落盘，仅承载名字）；无名材质无法按名匹配，只能走单配方目录回退。
 
 **2. `<baseName>.material_data.toml`** —— PBRSurface 因子块，`[[rows]]` 顺序 = glTF
@@ -358,7 +358,7 @@ normal_scale = 1.0
 }
 ```
 
-### `.scene` 二进制格式（I/O 最小化重设计）
+### `.model` 二进制格式（MDL2，I/O 最小化重设计）
 
 当前格式可用，但运行时仍需要根据文件名再读取多个 `.geometry` 文件，磁盘 I/O 次数偏多。  
 建议新增 **ScenePackV2**（保留 V1 兼容读取），目标是：
@@ -510,14 +510,14 @@ struct GeometryView
 | `GLTF.<base>.<mat>.recipe.toml` | 引擎原生材质配方（贴图槽 → Tex2D 绑定） |
 | `<base>.material_data.toml` | PBRSurface 因子块（行序 = glTF 材质下标） |
 | `.mesh` | Mesh 与 Primitive 的组合关系，供场景节点引用 |
-| `.scene` | 运行时快速加载的场景树（节点变换、包围体、Primitive 文件列表） |
-| `.json` | 调试/编辑器可读的场景数据（与 `.scene` 内容等价） |
+| `.model` | 运行时快速加载的场景树（节点变换、包围体、Primitive 文件列表） |
+| `.json` | 调试/编辑器可读的场景数据（与 `.model` 内容等价） |
 
 ---
 
 ## 扩展性说明
 
 - `pure::Material` 为虚基类，可派生新材质类型；配方导出在 `exporters::ExportNativeMaterials`
-  按 `PBRMaterial` 字段映射（`toJson()` 仍用于 `.mesh`/`.scene` JSON 调试输出）
+  按 `PBRMaterial` 字段映射（`toJson()` 仍用于 `.mesh`/`.model` JSON 调试输出）
 - MiniPack 格式以 Entry 名称为键，新增数据流只需添加新 Entry，向后兼容
 - `ImageUsage` 枚举和 `BuildImageUsage()` 可扩展支持新 KHR 纹理扩展的用途分类

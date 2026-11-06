@@ -1,6 +1,6 @@
-﻿#include "SceneExportPack.h"
-#include "SceneExportData.h"
-#include "SceneExportNames.h"
+#include "ModelExportPack.h"
+#include "ModelExportData.h"
+#include "ModelExportNames.h"
 #include "math/BoundingVolumes.h"
 
 #include "mini_pack_builder.h" // use same builder API as geometry export
@@ -16,9 +16,9 @@ namespace exporters
 {
     namespace
     {
-        constexpr uint32_t kScenePackV2Magic = 0x324E4353u; // 'SCN2'
+        constexpr uint32_t kModelPackV2Magic = 0x324C444Du; // 'MDL2'
 
-        enum class SceneTableType : uint32_t
+        enum class ModelTableType : uint32_t
         {
             NameTable      = 1,
             NodeTable      = 2,
@@ -36,13 +36,13 @@ namespace exporters
         };
 
 #pragma pack(push, 1)
-        struct ScenePackHeader
+        struct ModelPackHeader
         {
             uint32_t magic;
             uint16_t version_major;
             uint16_t version_minor;
             uint32_t flags;
-            int32_t  scene_name_index;
+            int32_t  model_name_index;
 
             uint32_t node_count;
             uint32_t root_count;
@@ -56,7 +56,7 @@ namespace exporters
             uint32_t reserved;
         };
 
-        struct SceneTableDesc
+        struct ModelTableDesc
         {
             uint32_t type;
             uint32_t offset;
@@ -163,9 +163,9 @@ namespace exporters
             return out;
         }
 
-        static bool WriteScenePackEntries(MiniPackBuilder &builder, const SceneExportData &data, const std::filesystem::path &pack_dir, std::string &err)
+        static bool WriteModelPackEntries(MiniPackBuilder &builder, const ModelExportData &data, const std::filesystem::path &pack_dir, std::string &err)
         {
-            std::cout << "[V2 Export] WriteScenePackEntries:"
+            std::cout << "[V2 Export] WriteModelPackEntries:"
                       << " nodes=" << data.nodes.size()
                       << " prims=" << data.primitives.size()
                       << " geos=" << data.geometries.size()
@@ -270,14 +270,14 @@ namespace exporters
                 std::ifstream ifs(geo_path, std::ios::binary | std::ios::ate);
                 if (!ifs)
                 {
-                    err = std::string("Cannot open geometry file for ScenePayloadV2: ") + geo_path.string();
+                    err = std::string("Cannot open geometry file for ModelPayload: ") + geo_path.string();
                     return false;
                 }
 
                 const std::streamsize sz = ifs.tellg();
                 if (sz < 0)
                 {
-                    err = std::string("Cannot query geometry file size for ScenePayloadV2: ") + geo_path.string();
+                    err = std::string("Cannot query geometry file size for ModelPayload: ") + geo_path.string();
                     return false;
                 }
 
@@ -286,7 +286,7 @@ namespace exporters
                 std::vector<uint8_t> geo_bytes(static_cast<size_t>(sz));
                 if (sz > 0 && !ifs.read(reinterpret_cast<char *>(geo_bytes.data()), sz))
                 {
-                    err = std::string("Cannot read geometry file for ScenePayloadV2: ") + geo_path.string();
+                    err = std::string("Cannot read geometry file for ModelPayload: ") + geo_path.string();
                     return false;
                 }
 
@@ -320,7 +320,7 @@ namespace exporters
 
             struct TableBlob
             {
-                SceneTableType type;
+                ModelTableType type;
                 const void *data;
                 uint32_t size;
                 uint32_t stride;
@@ -330,41 +330,41 @@ namespace exporters
             std::vector<TableBlob> blobs;
             blobs.reserve(12);
 
-            auto push_blob = [&](SceneTableType t, const void *ptr, uint32_t size, uint32_t stride, uint32_t align)
+            auto push_blob = [&](ModelTableType t, const void *ptr, uint32_t size, uint32_t stride, uint32_t align)
             {
                 if (size == 0)
                     return;
                 blobs.push_back({ t, ptr, size, stride, align });
             };
 
-            push_blob(SceneTableType::NameTable, name_table_bytes.data(), static_cast<uint32_t>(name_table_bytes.size()), 0, 16);
-            push_blob(SceneTableType::NodeTable, nodes.data(), static_cast<uint32_t>(nodes.size() * sizeof(PackedNode)), sizeof(PackedNode), 16);
-            push_blob(SceneTableType::NodePrimIndex, node_prim_index.data(), static_cast<uint32_t>(node_prim_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
-            push_blob(SceneTableType::NodeChildIndex, node_child_index.data(), static_cast<uint32_t>(node_child_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
-            push_blob(SceneTableType::RootIndex, root_index.data(), static_cast<uint32_t>(root_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
+            push_blob(ModelTableType::NameTable, name_table_bytes.data(), static_cast<uint32_t>(name_table_bytes.size()), 0, 16);
+            push_blob(ModelTableType::NodeTable, nodes.data(), static_cast<uint32_t>(nodes.size() * sizeof(PackedNode)), sizeof(PackedNode), 16);
+            push_blob(ModelTableType::NodePrimIndex, node_prim_index.data(), static_cast<uint32_t>(node_prim_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
+            push_blob(ModelTableType::NodeChildIndex, node_child_index.data(), static_cast<uint32_t>(node_child_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
+            push_blob(ModelTableType::RootIndex, root_index.data(), static_cast<uint32_t>(root_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
             const auto packed_trs_v2 = MakePackedTRS(data.trsTable);
-            push_blob(SceneTableType::TRSTable, packed_trs_v2.data(), static_cast<uint32_t>(packed_trs_v2.size() * sizeof(PackedTRSFlat)), sizeof(PackedTRSFlat), 16);
-            push_blob(SceneTableType::BoundsTable, packed_bounds.data(), static_cast<uint32_t>(packed_bounds.size() * sizeof(PackedBounds)), sizeof(PackedBounds), 16);
-            push_blob(SceneTableType::PrimitiveTable, primitives.data(), static_cast<uint32_t>(primitives.size() * sizeof(PackedPrimitive)), sizeof(PackedPrimitive), 16);
-            push_blob(SceneTableType::MaterialTable, materials.data(), static_cast<uint32_t>(materials.size() * sizeof(PackedMaterial)), sizeof(PackedMaterial), 16);
-            push_blob(SceneTableType::GeometryTable, geometries.data(), static_cast<uint32_t>(geometries.size() * sizeof(PackedGeometry)), sizeof(PackedGeometry), 16);
-            push_blob(SceneTableType::StringPool, string_pool.data(), static_cast<uint32_t>(string_pool.size()), 1, 16);
-            push_blob(SceneTableType::GeometryViewTable, geometry_views.data(), static_cast<uint32_t>(geometry_views.size() * sizeof(PackedGeometryView)), sizeof(PackedGeometryView), 16);
-            push_blob(SceneTableType::GeometryBlob, geometry_blob.buf.data(), static_cast<uint32_t>(geometry_blob.buf.size()), 1, 64);
+            push_blob(ModelTableType::TRSTable, packed_trs_v2.data(), static_cast<uint32_t>(packed_trs_v2.size() * sizeof(PackedTRSFlat)), sizeof(PackedTRSFlat), 16);
+            push_blob(ModelTableType::BoundsTable, packed_bounds.data(), static_cast<uint32_t>(packed_bounds.size() * sizeof(PackedBounds)), sizeof(PackedBounds), 16);
+            push_blob(ModelTableType::PrimitiveTable, primitives.data(), static_cast<uint32_t>(primitives.size() * sizeof(PackedPrimitive)), sizeof(PackedPrimitive), 16);
+            push_blob(ModelTableType::MaterialTable, materials.data(), static_cast<uint32_t>(materials.size() * sizeof(PackedMaterial)), sizeof(PackedMaterial), 16);
+            push_blob(ModelTableType::GeometryTable, geometries.data(), static_cast<uint32_t>(geometries.size() * sizeof(PackedGeometry)), sizeof(PackedGeometry), 16);
+            push_blob(ModelTableType::StringPool, string_pool.data(), static_cast<uint32_t>(string_pool.size()), 1, 16);
+            push_blob(ModelTableType::GeometryViewTable, geometry_views.data(), static_cast<uint32_t>(geometry_views.size() * sizeof(PackedGeometryView)), sizeof(PackedGeometryView), 16);
+            push_blob(ModelTableType::GeometryBlob, geometry_blob.buf.data(), static_cast<uint32_t>(geometry_blob.buf.size()), 1, 64);
 
             std::cout << "[V2 Export] Blobs: " << blobs.size() << " tables\n";
             for (const auto &_b : blobs)
                 std::cout << "[V2 Export]  type=" << static_cast<uint32_t>(_b.type) << " size=" << _b.size << "\n";
 
             ByteStreamBuffer pb;
-            const uint32_t dir_offset = pb.append(nullptr, static_cast<uint32_t>(blobs.size() * sizeof(SceneTableDesc)), 4);
+            const uint32_t dir_offset = pb.append(nullptr, static_cast<uint32_t>(blobs.size() * sizeof(ModelTableDesc)), 4);
 
-            std::vector<SceneTableDesc> descs;
+            std::vector<ModelTableDesc> descs;
             descs.reserve(blobs.size());
             for (const auto &b : blobs)
             {
                 const uint32_t off = pb.append(b.data, b.size, b.align);
-                SceneTableDesc d{};
+                ModelTableDesc d{};
                 d.type = static_cast<uint32_t>(b.type);
                 d.offset = off;
                 d.size = b.size;
@@ -372,14 +372,14 @@ namespace exporters
                 descs.push_back(d);
             }
 
-            std::memcpy(pb.buf.data() + dir_offset, descs.data(), descs.size() * sizeof(SceneTableDesc));
+            std::memcpy(pb.buf.data() + dir_offset, descs.data(), descs.size() * sizeof(ModelTableDesc));
 
-            ScenePackHeader header{};
-            header.magic = kScenePackV2Magic;
+            ModelPackHeader header{};
+            header.magic = kModelPackV2Magic;
             header.version_major = 2;
             header.version_minor = 0;
             header.flags = 1; // little-endian
-            header.scene_name_index = data.sceneNameIndex;
+            header.model_name_index = data.modelNameIndex;
             header.node_count = static_cast<uint32_t>(data.nodes.size());
             header.root_count = static_cast<uint32_t>(data.rootNodes.size());
             header.primitive_count = static_cast<uint32_t>(data.primitives.size());
@@ -394,10 +394,10 @@ namespace exporters
                       << " primitive_count=" << header.primitive_count
                       << " geometry_count=" << header.geometry_count << "\n";
 
-            if (!builder.add_entry_from_buffer("ScenePackHeader", &header, static_cast<uint32_t>(sizeof(ScenePackHeader)), err))
+            if (!builder.add_entry_from_buffer("ModelPackHeader", &header, static_cast<uint32_t>(sizeof(ModelPackHeader)), err))
                 return false;
 
-            if (!builder.add_entry_from_buffer("ScenePayload", pb.buf.data(), static_cast<uint32_t>(pb.buf.size()), err))
+            if (!builder.add_entry_from_buffer("ModelPayload", pb.buf.data(), static_cast<uint32_t>(pb.buf.size()), err))
                 return false;
 
             return true;
@@ -420,120 +420,13 @@ namespace exporters
         return true;
     }
 
-    bool WriteScenePack(const SceneExportData &data, const std::filesystem::path &filePath)
+    bool WriteModelPack(const ModelExportData &data, const std::filesystem::path &filePath)
     {
         MiniPackBuilder builder;
         std::string err;
 
-        // Scene header (currently just sceneNameIndex, can extend later)
-        if (!builder.add_entry_from_buffer("SceneHeader", &data.sceneNameIndex, static_cast<std::uint32_t>(sizeof(data.sceneNameIndex)), err))
-        { std::cerr << "[Export] pack header fail: " << err << "\n"; return false; }
-
-        // Name table
-        if (!data.nameTable.empty())
-        {
-            write_string_list(&builder, "NameTable", data.nameTable, err);
-
-            if (!err.empty()) { std::cerr << "[Export] pack name table fail: " << err << "\n"; return false; }
-        }
-
-        // Nodes stream (same int packing strategy as previous implementation)
-        if (!data.nodes.empty())
-        {
-            std::vector<int32_t> nodeStream;
-            size_t estimate = data.nodes.size() * 8;
-            for (const auto &n : data.nodes) estimate += n.primitives.size() + n.children.size();
-            nodeStream.reserve(estimate);
-            for (const auto &n : data.nodes)
-            {
-                nodeStream.push_back(n.originalIndex);
-                nodeStream.push_back(n.nameIndex);
-                nodeStream.push_back(n.trsIndex);       // 局部变换的唯一表示（无 = 单位）
-                nodeStream.push_back(n.boundsIndex);
-                nodeStream.push_back(static_cast<int32_t>(n.primitives.size()));
-                for (int32_t pm : n.primitives) nodeStream.push_back(pm);
-                nodeStream.push_back(static_cast<int32_t>(n.children.size()));
-                for (int32_t c : n.children) nodeStream.push_back(c);
-            }
-            if (!builder.add_entry_from_buffer("NodeList", nodeStream.data(), static_cast<std::uint32_t>(nodeStream.size() * sizeof(int32_t)), err))
-            { std::cerr << "[Export] pack node list fail: " << err << "\n"; return false; }
-        }
-
-        // TRS table
-        if (!data.trsTable.empty())
-        {
-            const auto packed_trs_v1 = MakePackedTRS(data.trsTable);
-            if (!builder.add_entry_from_buffer("TRSTable", packed_trs_v1.data(), static_cast<std::uint32_t>(packed_trs_v1.size() * sizeof(PackedTRSFlat)), err))
-            { std::cerr << "[Export] pack TRS table fail: " << err << "\n"; return false; }
-        }
-
-        // Bounds table
-        if (!data.boundsTable.empty())
-        {
-            std::vector<PackedBounds> packed(data.boundsTable.size());
-            for (size_t i = 0; i < data.boundsTable.size(); ++i)
-                data.boundsTable[i].Pack(&packed[i]);
-            if (!builder.add_entry_from_buffer("BoundsTable", packed.data(), static_cast<std::uint32_t>(packed.size() * sizeof(PackedBounds)), err))
-            { std::cerr << "[Export] pack bounds table fail: " << err << "\n"; return false; }
-        }
-
-        // RootList: uint32 count + int32[count] of scene-local root node indices
-        if (!data.rootNodes.empty())
-        {
-            std::vector<int32_t> rootStream;
-            rootStream.reserve(1 + data.rootNodes.size());
-            rootStream.push_back(static_cast<int32_t>(data.rootNodes.size()));
-            for (int32_t r : data.rootNodes) rootStream.push_back(r);
-            if (!builder.add_entry_from_buffer("RootList", rootStream.data(), static_cast<std::uint32_t>(rootStream.size() * sizeof(int32_t)), err))
-            { std::cerr << "[Export] pack root list fail: " << err << "\n"; return false; }
-        }
-
-        // Primitive list: variable-length byte stream with inline geometry filenames
-        // Per entry: int32 originalIndex, int32 geometryIndex, int32 materialIndex, uint32 fileLen, char[fileLen]
-        if (!data.primitives.empty())
-        {
-            ByteStreamBuffer b;
-            for (const auto &p : data.primitives)
-            {
-                b.push_i32(p.originalIndex);
-                b.push_i32(p.geometryIndex);
-                b.push_i32(p.materialIndex.has_value() ? *p.materialIndex : -1);
-                b.push_str(p.geometryFile);
-            }
-            if (!builder.add_entry_from_buffer("PrimitiveList", b.buf, err))
-            { std::cerr << "[Export] pack primitive list fail: " << err << "\n"; return false; }
-        }
-
-        // Material list: variable-length byte stream with inline filenames
-        // Per entry: int32 originalIndex, uint32 fileLen, char[fileLen]
-        if (!data.materials.empty())
-        {
-            ByteStreamBuffer b;
-            for (const auto &m : data.materials)
-            {
-                b.push_i32(m.originalIndex);
-                b.push_str(m.file);
-            }
-            if (!builder.add_entry_from_buffer("MaterialList", b.buf, err))
-            { std::cerr << "[Export] pack material list fail: " << err << "\n"; return false; }
-        }
-
-        // Geometry list: variable-length byte stream with inline filenames
-        // Per entry: int32 originalIndex, uint32 fileLen, char[fileLen]
-        if (!data.geometries.empty())
-        {
-            ByteStreamBuffer b;
-            for (const auto &g : data.geometries)
-            {
-                b.push_i32(g.originalIndex);
-                b.push_str(g.file);
-            }
-            if (!builder.add_entry_from_buffer("GeometryList", b.buf, err))
-            { std::cerr << "[Export] pack geometry list fail: " << err << "\n"; return false; }
-        }
-
         // V2 block-based layout for low-I/O loading path.
-        if (!WriteScenePackEntries(builder, data, filePath.parent_path(), err))
+        if (!WriteModelPackEntries(builder, data, filePath.parent_path(), err))
         { std::cerr << "[Export] pack v2 write fail: " << err << "\n"; return false; }
 
         if (!write_pack(builder, filePath, err))

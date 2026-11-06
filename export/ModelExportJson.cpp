@@ -1,6 +1,6 @@
-﻿#include "SceneExportJson.h"
-#include "SceneExportData.h"
-#include "SceneExportNames.h"
+#include "ModelExportJson.h"
+#include "ModelExportData.h"
+#include "ModelExportNames.h"
 #include "math/BoundingVolumes.h"
 
 #include <fstream>
@@ -32,11 +32,11 @@ namespace exporters
         return j;
     }
 
-    bool WriteSceneJson(const SceneExportData &data, const std::filesystem::path &filePath)
+    bool WriteModelJson(const ModelExportData &data, const std::filesystem::path &filePath)
     {
         nlohmann::json j;
         if (!data.nameTable.empty()) j["nameTable"] = data.nameTable;
-        if (data.sceneNameIndex >= 0) j["sceneNameIndex"] = data.sceneNameIndex;
+        if (data.modelNameIndex >= 0) j["modelNameIndex"] = data.modelNameIndex;
 
         if (!data.trsTable.empty())
         {
@@ -57,7 +57,7 @@ namespace exporters
             for (const auto &b : data.boundsTable) bts.push_back(SerializeBounds(b));
             j["boundsTable"] = std::move(bts);
         }
-        if (data.sceneBoundsIndex >= 0) j["sceneBoundsIndex"] = data.sceneBoundsIndex;
+        if (data.modelBoundsIndex >= 0) j["modelBoundsIndex"] = data.modelBoundsIndex;
 
         if (!data.nodes.empty()) j["rootNodes"] = data.rootNodes;
 

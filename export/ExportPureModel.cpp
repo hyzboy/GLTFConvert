@@ -1,4 +1,4 @@
-﻿#include <filesystem>
+#include <filesystem>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -8,9 +8,9 @@
 
 #include "NativeMaterialExport.h"
 #include "pure/Model.h"
-#include "SceneExportData.h"
-#include "SceneExportCollect.h"
-#include "SceneExportCollectTextures.h"
+#include "ModelExportData.h"
+#include "ModelExportCollect.h"
+#include "ModelExportCollectTextures.h"
 #include "ExportImages.h"
 #include "MeshExporter.h" // added
 #include "ExportFileNames.h"
@@ -95,7 +95,7 @@ namespace exporters
         }
 
         // 阶段四：废弃 .material JSON 逐材质落盘，改为原生 recipe.toml + material_data.toml。
-        // .scene MaterialTable(tag 9) 仍写 .material 文件名字符串 —— 引擎靠它承载材质名。
+        // .model MaterialTable(tag 9) 仍写 .material 文件名字符串 —— 引擎靠它承载材质名。
         if(!ExportNativeMaterials(sm,targetDir)) return false;
         ExportGeometries(&sm,targetDir);
         if(!ExportMeshes(sm,targetDir)) return false;
@@ -111,25 +111,22 @@ namespace exporters
 
         if(!sm.scenes.empty())
         {
-            // 多场景：逐个导出，命名 `<base>.scene<N>.json/.scene`（用户拍板口径 `sceneN`）；
-            // 单场景：保持既有命名（`SanitizeName(name)`，无名时 SanitizeName 内部返回 "unnamed"）
-            //         ⇒ 现有产物文件名零变动。
-            // ⚠ 必须自己判"源名是否为空"来决定用 sceneN：`SanitizeName("")` 会返回 "unnamed"
-            //   （SanitizeName.cpp:21），多个无名场景会因此撞成同一个文件名（实测 `MultipleScenes`）。
+            // 多场景：逐个导出，命名 `<base>.sceneN.json/.model`（用户拍板口径 `sceneN`）；
+            // 单场景：`<base>.json/.model`（不再拼接 glTF 场景名 —— 导出物的身份是模型）。
             const bool multiScene = sm.scenes.size() > 1;
             for(std::size_t si=0; si<sm.scenes.size(); ++si)
             {
                 const std::string sceneName = multiScene
                                             ? ("scene" + std::to_string(si))
-                                            : SanitizeName(sm.scenes[si].name);
+                                            : std::string();
 
-                auto data=BuildSceneExportData(sm,si,baseName);
+                auto data=BuildModelExportData(sm,si,baseName);
 
-                auto jsonPath=targetDir/MakeSceneJsonFileName(baseName,sceneName);
-                if(!WriteSceneJson(data,jsonPath)) return false;
+                auto jsonPath=targetDir/MakeModelJsonFileName(baseName,sceneName);
+                if(!WriteModelJson(data,jsonPath)) return false;
 
-                auto packPath=targetDir/MakeScenePackFileName(baseName,sceneName);
-                if(!WriteScenePack(data,packPath)) return false;
+                auto packPath=targetDir/MakeModelPackFileName(baseName,sceneName);
+                if(!WriteModelPack(data,packPath)) return false;
             }
         }
 

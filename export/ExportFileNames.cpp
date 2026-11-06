@@ -1,4 +1,4 @@
-﻿#include "ExportFileNames.h"
+#include "ExportFileNames.h"
 
 namespace exporters
 {
@@ -41,14 +41,20 @@ namespace exporters
         return baseName + "." + sceneName + ".textures";
     }
 
-    std::string MakeSceneJsonFileName(const std::string &baseName, const std::string &sceneName)
+    std::string MakeModelJsonFileName(const std::string &baseName, const std::string &sceneName)
     {
+        // sceneName 为空 ⇒ 单场景：`<base>.json`；多场景：`<base>.sceneN.json`。
+        if (sceneName.empty())
+            return baseName + ".json";
         return baseName + "." + sceneName + ".json";
     }
 
-    std::string MakeScenePackFileName(const std::string &baseName, const std::string &sceneName)
+    std::string MakeModelPackFileName(const std::string &baseName, const std::string &sceneName)
     {
-        return baseName + "." + sceneName + ".scene";
+        // sceneName 为空 ⇒ 单场景：`<base>.model`；多场景：`<base>.sceneN.model`。
+        if (sceneName.empty())
+            return baseName + ".model";
+        return baseName + "." + sceneName + ".model";
     }
 
     std::string MakeMeshFileName(const std::string &baseName, const std::string &meshName, int32_t meshIndex, int32_t totalMeshCount /* = -1 */)

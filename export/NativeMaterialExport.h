@@ -27,7 +27,7 @@ namespace exporters
     //   1. GLTF.<base>.<MatName>.recipe.toml —— 每个命名 PBR 材质一份配方（domain=StandardOpaque，
     //      槽位 base_color/normal/orm/emissive，asset 指向 <图片名干>.Tex2D）；
     //   2. <base>.material_data.toml        —— 单文件 PBRSurface 数据块，行序 = glTF 材质下标。
-    // .scene 的 MaterialTable（tag 9）继续以 .material 文件名字符串承载材质名（引擎名匹配来源），
+    // .model 的 MaterialTable 继续以 .material 文件名字符串承载材质名（引擎名匹配来源），
     // 但对应的 JSON 文件不再落盘。
     bool ExportNativeMaterials(const pure::Model &model, const std::filesystem::path &targetDir);
 }

@@ -1,4 +1,4 @@
-﻿#include "SceneExportNodes.h"
+#include "ModelExportNodes.h"
 
 #include "pure/Model.h"
 #include "pure/Node.h"
@@ -11,7 +11,7 @@ namespace exporters
                     const CollectedIndices &ci,
                     const RemapTables &remap,
                     std::unordered_map<std::string, int32_t> &nameToIndex,
-                    SceneExportData &outData)
+                    ModelExportData &outData)
     {
         outData.nodes.reserve(ci.nodes.size());
 
@@ -19,7 +19,7 @@ namespace exporters
         {
             const auto &src = model.nodes[originalNode];
 
-            SceneNodeExport ne;
+            ModelNodeExport ne;
             ne.originalIndex     = originalNode;
             ne.nameIndex         = GetOrAddName(nameToIndex, outData.nameTable, src.name);
 

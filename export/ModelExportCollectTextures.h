@@ -1,10 +1,10 @@
-﻿#pragma once
+#pragma once
 #include <vector>
 #include <cstddef>
 namespace pure { struct Model; }
 namespace exporters
 {
-    struct CollectedIndices; // forward from SceneExportCollect.h
+    struct CollectedIndices; // forward from ModelExportCollect.h
     // Collect texture, image, sampler indices referenced by collected.materials set.
     void CollectUsedTextures(const pure::Model &model,
                              const CollectedIndices &ci,

@@ -1,13 +1,13 @@
-﻿#include "SceneExportComputeBounds.h"
+#include "ModelExportComputeBounds.h"
 
-#include "SceneExportBounds.h"
+#include "ModelExportBounds.h"
 #include "pure/Model.h"
 
 namespace exporters
 {
     void ComputeBounds(const pure::Model &model,
                        const std::vector<glm::mat4> &worldMatrices,
-                       SceneExportData &outData)
+                       ModelExportData &outData)
     {
         std::vector<glm::vec3> scenePts;
         scenePts.reserve(1024);
@@ -29,8 +29,8 @@ namespace exporters
         }
 
         if (!scenePts.empty())
-            outData.sceneBoundsIndex = AddBounds(outData.boundsTable, scenePts);
+            outData.modelBoundsIndex = AddBounds(outData.boundsTable, scenePts);
         else
-            outData.sceneBoundsIndex = -1;
+            outData.modelBoundsIndex = -1;
     }
 }

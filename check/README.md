@@ -114,7 +114,7 @@ ctest --test-dir build/src/Tools/GLTFConvert -C Debug -R GLTFConvertTransformCha
   稳定的是 `trsTable`/`nodes`/`rootNodes`/AABB/`sphere`/`obbHalf` 与顶点数据；
   不稳定的是 `boundsTable` 的 **OBB 轴**（Δ 最大 2.0）与 `obbCenter`（~1e-6，`math/OBB.cpp`
   的并行穷举朝向搜索在平面/对称形状上大量 tie，赢家由线程写入顺序决定），并连带
-  `*.geometry`（内嵌 BoundingVolumes）与 `*.scene` 的字节。
+  `*.geometry`（内嵌 BoundingVolumes）与 `*.model` 的字节。
   ⇒ **回归比对只能按字段做**，且只对变换/结构表要求 0 差；不要用字节比对当判据。
 - **无变换键的节点仍会占一行 `trsTable`**（实测 120/120）：其 TRS 是"单位变换 + 1 ULP"
   （`max|t|=0`、`max|q−1|=0`、`max|s−1|=1.19e-07`= 2⁻²³），因为导入边界的共轭 `R·M·R⁻¹` +

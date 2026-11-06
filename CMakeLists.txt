@@ -150,31 +150,31 @@ set(PURE_GEOM_FILES
 )
 SOURCE_GROUP("pure" FILES ${PURE_GEOM_FILES})
 
-set(SCENE_EXPORT_INTERNAL_FILES
-    export/SceneExportNames.h
-    export/SceneExportNames.cpp
-    export/SceneExportNodes.h
-    export/SceneExportNodes.cpp
-    export/SceneExportMaterials.h
-    export/SceneExportMaterials.cpp
-    export/SceneExportPrimitives.h
-    export/SceneExportPrimitives.cpp
-    export/SceneExportGeometries.h
-    export/SceneExportGeometries.cpp
-    export/SceneExportComputeBounds.h
-    export/SceneExportComputeBounds.cpp
-    export/SceneExportCollect.h
-    export/SceneExportCollect.cpp
-    export/SceneExportTransforms.h
-    export/SceneExportTransforms.cpp
-    export/SceneExportBounds.h
-    export/SceneExportBounds.cpp
-    export/SceneExportLists.h
-    export/SceneExportLists.cpp
-    export/SceneExportCollectTextures.h
-    export/SceneExportCollectTextures.cpp
+set(MODEL_EXPORT_INTERNAL_FILES
+    export/ModelExportNames.h
+    export/ModelExportNames.cpp
+    export/ModelExportNodes.h
+    export/ModelExportNodes.cpp
+    export/ModelExportMaterials.h
+    export/ModelExportMaterials.cpp
+    export/ModelExportPrimitives.h
+    export/ModelExportPrimitives.cpp
+    export/ModelExportGeometries.h
+    export/ModelExportGeometries.cpp
+    export/ModelExportComputeBounds.h
+    export/ModelExportComputeBounds.cpp
+    export/ModelExportCollect.h
+    export/ModelExportCollect.cpp
+    export/ModelExportTransforms.h
+    export/ModelExportTransforms.cpp
+    export/ModelExportBounds.h
+    export/ModelExportBounds.cpp
+    export/ModelExportLists.h
+    export/ModelExportLists.cpp
+    export/ModelExportCollectTextures.h
+    export/ModelExportCollectTextures.cpp
 )
-SOURCE_GROUP("export\\SceneBuildInternalsFine" FILES ${SCENE_EXPORT_INTERNAL_FILES})
+SOURCE_GROUP("export\\ModelBuildInternalsFine" FILES ${MODEL_EXPORT_INTERNAL_FILES})
 
 set(EXPORT_FILES
     export/BoundingVolumesJson.h
@@ -184,9 +184,9 @@ set(EXPORT_FILES
     export/ExportPureModel.cpp
     export/ExportImages.cpp
     export/ExportImages.h
-    export/SceneExportBuild.cpp
-    export/SceneExportJson.cpp
-    export/SceneExportPack.cpp
+    export/ModelExportBuild.cpp
+    export/ModelExportJson.cpp
+    export/ModelExportPack.cpp
     export/NativeMaterialExport.cpp
     export/NativeMaterialExport.h
     export/MeshExporter.cpp
@@ -201,8 +201,8 @@ set(EXPORT_FILES
     export/SanitizeName.h
     export/SamplerStrings.cpp
     export/SamplerStrings.h
-    export/SceneExportData.h
-    ${SCENE_EXPORT_INTERNAL_FILES}
+    export/ModelExportData.h
+    ${MODEL_EXPORT_INTERNAL_FILES}
 )
 SOURCE_GROUP("export" FILES ${EXPORT_FILES})
 

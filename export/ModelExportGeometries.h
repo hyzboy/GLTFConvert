@@ -1,9 +1,9 @@
-﻿#pragma once
+#pragma once
 
 #include <string>
 
-#include "SceneExportData.h"
-#include "SceneExportCollect.h"
+#include "ModelExportData.h"
+#include "ModelExportCollect.h"
 
 namespace exporters
 {
@@ -14,5 +14,5 @@ namespace exporters
     void BuildGeometries(const CollectedIndices &ci,
                          const std::string &geometryBaseName,
                          int32_t totalGeometryCount,
-                         SceneExportData &outData);
+                         ModelExportData &outData);
 }

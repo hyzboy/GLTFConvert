@@ -1,12 +1,12 @@
-﻿#include "SceneExportData.h"
-#include "SceneExportCollect.h"
-#include "SceneExportTransforms.h"
-#include "SceneExportNames.h"
-#include "SceneExportNodes.h"
-#include "SceneExportPrimitives.h"
-#include "SceneExportMaterials.h"
-#include "SceneExportGeometries.h"
-#include "SceneExportComputeBounds.h"
+#include "ModelExportData.h"
+#include "ModelExportCollect.h"
+#include "ModelExportTransforms.h"
+#include "ModelExportNames.h"
+#include "ModelExportNodes.h"
+#include "ModelExportPrimitives.h"
+#include "ModelExportMaterials.h"
+#include "ModelExportGeometries.h"
+#include "ModelExportComputeBounds.h"
 
 #include <unordered_map>
 #include "pure/Model.h"
@@ -14,11 +14,11 @@
 
 namespace exporters
 {
-    SceneExportData BuildSceneExportData(const pure::Model &model,
+    ModelExportData BuildModelExportData(const pure::Model &model,
                                          std::size_t sceneIndex,
                                          const std::string &geometryBaseName)
     {
-        SceneExportData data;
+        ModelExportData data;
         if (sceneIndex >= model.scenes.size())
             return data;
 
@@ -36,7 +36,7 @@ namespace exporters
         // 4. 名字表 + 场景名
         std::unordered_map<std::string,int32_t> nameToIndex;
         nameToIndex.reserve(collected.nodes.size() + collected.materials.size() + 1);
-        data.sceneNameIndex = GetOrAddName(nameToIndex, data.nameTable, scene.name);
+        data.modelNameIndex = GetOrAddName(nameToIndex, data.nameTable, scene.name);
 
         // 4. 节点（局部变换只写 TRS；world 矩阵由消费者从 TRS 组合，产物不存矩阵）
         BuildNodes(model, collected, remap, nameToIndex, data);

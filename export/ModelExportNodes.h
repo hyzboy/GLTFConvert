@@ -1,13 +1,13 @@
-﻿#pragma once
+#pragma once
 
 #include <vector>
 #include <unordered_map>
 #include <glm/glm.hpp>
 
-#include "SceneExportData.h"
-#include "SceneExportCollect.h"
-#include "SceneExportTransforms.h"
-#include "SceneExportNames.h"
+#include "ModelExportData.h"
+#include "ModelExportCollect.h"
+#include "ModelExportTransforms.h"
+#include "ModelExportNames.h"
 
 namespace pure { struct Model; }
 
@@ -17,5 +17,5 @@ namespace exporters
                     const CollectedIndices &ci,
                     const RemapTables &remap,
                     std::unordered_map<std::string, int32_t> &nameToIndex,
-                    SceneExportData &outData);
+                    ModelExportData &outData);
 }
