@@ -14,13 +14,12 @@ namespace gltf
     void                    CopyImages(                         std::vector<pure::Image> &        dstImages,      const std::vector<GLTFImage> &      srcImages);
     void                    CopyTextures(                       std::vector<pure::Texture> &      dstTextures,    const std::vector<GLTFTexture> &    srcTextures);
     UniqueGeometryMapping   BuildUniqueGeometryMapping(const    std::vector<GLTFPrimitive> &prims);
-    void                    CreateUniqueGeometryEntries(        std::vector<pure::Geometry> &     dstGeometry,    const std::vector<GLTFPrimitive> &  prims,      const gltf::UniqueGeometryMapping &map);
+    bool                    CreateUniqueGeometryEntries(        std::vector<pure::Geometry> &     dstGeometry,    const std::vector<GLTFPrimitive> &  prims,      const gltf::UniqueGeometryMapping &map, const char *&error);
     void                    BuildPrimitives(                    std::vector<pure::Primitive> &    dst,            const std::vector<GLTFPrimitive> &  prims,      const gltf::UniqueGeometryMapping &map);
     void                    BuildMeshes(                        std::vector<pure::Mesh> &         dstMeshes,      const std::vector<GLTFMesh> &       srcMeshes);
 
-    pure::Model ConvertFromGLTF(const GLTFModel &src)
+    bool ConvertFromGLTF(const GLTFModel &src, pure::Model &dst, const char *&error)
     {
-        pure::Model dst;
         dst.model_source = src.source;
 
         // we need images/textures/samplers before collecting references in materials
@@ -34,14 +33,15 @@ namespace gltf
         gltf::CopyNodes(dst.nodes, src.nodes);
 
         auto uniqueMap = gltf::BuildUniqueGeometryMapping(src.primitives);
-        gltf::CreateUniqueGeometryEntries(dst.geometry, src.primitives, uniqueMap);
+        if (!gltf::CreateUniqueGeometryEntries(dst.geometry, src.primitives, uniqueMap, error))
+            return false;
         gltf::BuildPrimitives(dst.primitives, src.primitives, uniqueMap);
         gltf::BuildMeshes(dst.meshes, src.meshes);
 
         // compute mesh-level bounds from geometry positions
         convert::ComputeMeshBounds(dst);
 
-        return dst;
+        return true;
     }
 
     void CopySamplers(std::vector<pure::Sampler> &dstSamplers, const std::vector<GLTFSampler> &srcSamplers)

@@ -71,16 +71,23 @@ namespace gltf
                                         const fastgltf::Accessor &accessor,
                                         std::vector<std::byte> &out)
         {
-            if(!accessor.bufferViewIndex) return false;
+            if(!accessor.bufferViewIndex || *accessor.bufferViewIndex>=asset.bufferViews.size()) return false;
             const auto &bv=asset.bufferViews[*accessor.bufferViewIndex];
             if(bv.bufferIndex>=asset.buffers.size()) return false;
             const auto &buf=asset.buffers[bv.bufferIndex];
             const size_t elemSize=fastgltf::getElementByteSize(accessor.type,accessor.componentType);
             const size_t stride=bv.byteStride.value_or(elemSize);
+            if(!elemSize || stride<elemSize || !accessor.count
+               || accessor.count>SIZE_MAX/elemSize || bv.byteOffset>SIZE_MAX-accessor.byteOffset)
+                return false;
             const size_t totalBytes=elemSize*accessor.count;
             const size_t startByte=bv.byteOffset+accessor.byteOffset;
             // 交错时"最后一个元素"也要完整落在 buffer 内
-            const size_t needed=accessor.count?(startByte+(accessor.count-1)*stride+elemSize):0;
+            if(startByte>SIZE_MAX-elemSize || accessor.count-1>(SIZE_MAX-startByte-elemSize)/stride)
+                return false;
+            const size_t needed=startByte+(accessor.count-1)*stride+elemSize;
+            if(accessor.byteOffset>bv.byteLength || needed-startByte>bv.byteLength-accessor.byteOffset)
+                return false;
 
             bool ok=false;
             auto copy_from=[&](const std::byte *base,size_t size) -> bool
@@ -118,30 +125,51 @@ namespace gltf
         }
     }
 
-    void ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives)
+    bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error)
     {
+        const auto fail = [&](const char *message) { error=message; return false; };
         for(const auto &mesh:asset.meshes)
         {
             for(const auto &prim:mesh.primitives)
             {
+                if(prim.type!=fastgltf::PrimitiveType::Points
+                   && prim.type!=fastgltf::PrimitiveType::Lines
+                   && prim.type!=fastgltf::PrimitiveType::LineStrip
+                   && prim.type!=fastgltf::PrimitiveType::Triangles
+                   && prim.type!=fastgltf::PrimitiveType::TriangleStrip
+                   && prim.type!=fastgltf::PrimitiveType::TriangleFan)
+                    return fail("unsupported primitive topology");
                 GLTFPrimitive p{};
                 p.geometry.primitiveType=FastGLTFModeToPrimitiveType(prim.type);
+                size_t position_count=0;
                 for(const auto &attr:prim.attributes)
                 {
+                    if(attr.accessorIndex>=asset.accessors.size())
+                        return fail("vertex attribute accessor index is out of range");
                     const auto &acc=asset.accessors[attr.accessorIndex];
                     GLTFGeometry::GLTFGeometryAttribute a{};
                     a.name=attr.name;
                     a.count=acc.count;
                     a.format=FastGLTFAccessorTypeToVkFormat(acc.type,acc.componentType);
                     a.accessorIndex=attr.accessorIndex;
-                    if(!CopyAccessorToBytes(asset,acc,a.data)) a.data.clear();
+                    if(!CopyAccessorToBytes(asset,acc,a.data))
+                        return fail("cannot read vertex attribute accessor");
+                    if(a.name=="POSITION") position_count=a.count;
                     EnsureTangentHasW(a);
                     p.geometry.attributes.emplace_back(std::move(a));
                 }
+                if(!position_count) return fail("primitive has no POSITION data");
 
                 if(prim.indicesAccessor)
                 {
+                    if(*prim.indicesAccessor>=asset.accessors.size())
+                        return fail("index accessor index is out of range");
                     const auto &acc=asset.accessors[*prim.indicesAccessor];
+                    if(acc.type!=fastgltf::AccessorType::Scalar
+                       || (acc.componentType!=fastgltf::ComponentType::UnsignedInt
+                        && acc.componentType!=fastgltf::ComponentType::UnsignedShort
+                        && acc.componentType!=fastgltf::ComponentType::UnsignedByte))
+                        return fail("index accessor must be an unsigned scalar");
                     std::vector<std::byte> buf;
                     if(CopyAccessorToBytes(asset,acc,buf))
                     {
@@ -163,7 +191,7 @@ namespace gltf
                             if(compType == fastgltf::ComponentType::UnsignedInt) v = read_u32_from_bytes(buf.data() + i*sizeof(uint32_t));
                             else if(compType == fastgltf::ComponentType::UnsignedShort) v = read_u16_from_bytes(buf.data() + i*sizeof(uint16_t));
                             else if(compType == fastgltf::ComponentType::UnsignedByte) v = read_u8_from_bytes(buf.data() + i*sizeof(uint8_t));
-                            else v = read_u32_from_bytes(buf.data() + i*sizeof(uint32_t));
+                            if(v>=position_count) return fail("index exceeds POSITION count");
                             outU32[i] = v;
                         }
                         const std::byte *bstart = reinterpret_cast<const std::byte*>(outU32.data());
@@ -174,10 +202,13 @@ namespace gltf
                         p.geometry.indexCount=acc.count;
                         p.geometry.indicesAccessorIndex=prim.indicesAccessor;
                     }
+                    else
+                        return fail("cannot read index accessor");
                 }
                 if(prim.materialIndex) p.material=*prim.materialIndex;
                 primitives.emplace_back(std::move(p));
             }
         }
+        return true;
     }
 } // namespace gltf

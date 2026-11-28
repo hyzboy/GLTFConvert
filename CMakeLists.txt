@@ -289,6 +289,13 @@ target_link_libraries(GLTFConvert PRIVATE
 find_package(Python3 COMPONENTS Interpreter QUIET)
 
 if(Python3_Interpreter_FOUND)
+    add_custom_target(GLTFConvertMeshletCheck
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check/verify_meshlets.py"
+                --exe "$<TARGET_FILE:GLTFConvert>"
+        DEPENDS GLTFConvert
+        VERBATIM)
+    set_target_properties(GLTFConvertMeshletCheck PROPERTIES FOLDER "${GLTFCONVERT_FOLDER}")
+
     add_custom_target(GLTFConvertTransformCheck
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check/verify_transform_chain.py"
                 --exe "$<TARGET_FILE:GLTFConvert>" --quick

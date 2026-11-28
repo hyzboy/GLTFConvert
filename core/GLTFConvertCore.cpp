@@ -13,7 +13,7 @@
 
 namespace gltf
 {
-    pure::Model ConvertFromGLTF(const GLTFModel &src);
+    bool ConvertFromGLTF(const GLTFModel &src, pure::Model &dst, const char *&error);
 }
 
 namespace exporters
@@ -152,8 +152,15 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     EmitLog(options, GLTF_LOG_INFO, "Loading model: " + inputPath.string());
 
     GLTFModel model;
-    if (!gltf::ImportFastGLTF(inputPath, model))
+    const char *import_error = nullptr;
+    if (!gltf::ImportFastGLTF(inputPath, model, import_error))
     {
+        if (import_error)
+        {
+            EmitLog(options, GLTF_LOG_ERROR, import_error);
+            SetError(err_buf, err_buf_len, import_error);
+            return false;
+        }
         std::string err = "Failed to import glTF model from " + inputPath.string();
         EmitLog(options, GLTF_LOG_ERROR, err);
         SetError(err_buf, err_buf_len, err);
@@ -162,7 +169,14 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
 
     EmitProgress(options, 0.45f, "Converting geometry");
     EmitLog(options, GLTF_LOG_INFO, "Converting glTF model to engine format...");
-    pure::Model sm = gltf::ConvertFromGLTF(model);
+    pure::Model sm;
+    const char *conversion_error = nullptr;
+    if (!gltf::ConvertFromGLTF(model, sm, conversion_error))
+    {
+        EmitLog(options, GLTF_LOG_ERROR, conversion_error);
+        SetError(err_buf, err_buf_len, conversion_error);
+        return false;
+    }
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");

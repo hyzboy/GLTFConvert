@@ -1,5 +1,10 @@
 # check/ —— GLTFConvert 变换链检查
 
+`verify_meshlets.py` 检查 glTF 转换后的 Meshlet 四段及重建三角形，覆盖有/无索引、
+不同索引宽度、条带/扇形、点线和非法输入。运行
+`cmake --build build --config Debug --target GLTFConvertMeshletCheck`。
+条带和扇形在启用 Meshlet 时转换为三角形列表；不支持的 LineLoop 显式报错。
+
 `verify_transform_chain.py` 检查**节点局部变换 + Y-up→Z-up 转换**是否自洽。
 
 ## 为什么需要它

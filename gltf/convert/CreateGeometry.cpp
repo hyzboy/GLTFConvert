@@ -1,4 +1,5 @@
 ﻿#include <vector>
+#include <cstring>
 
 #include "gltf/GLTFPrimitive.h"
 #include "pure/Geometry.h"
@@ -10,13 +11,22 @@
 
 namespace gltf
 {
-    void CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map)
+    bool CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map, const char *&error)
     {
         dstGeometry.reserve(map.uniqueRepGeomPrimIdx.size());
         for (int32_t u = 0; u < static_cast<int32_t>(map.uniqueRepGeomPrimIdx.size()); ++u)
         {
             int32_t i = map.uniqueRepGeomPrimIdx[static_cast<size_t>(u)];
             const auto &g = prims[static_cast<size_t>(i)].geometry;
+            const bool build_meshlets = GetBuildMeshlets()
+                && (g.primitiveType == PrimitiveType::Triangles
+                 || g.primitiveType == PrimitiveType::TriangleStrip
+                 || g.primitiveType == PrimitiveType::Fan);
+            const auto fail = [&](const char *message)
+            {
+                error = message;
+                return false;
+            };
 
             pure::Geometry pg;
             pg.primitiveType = g.primitiveType;
@@ -29,6 +39,13 @@ namespace gltf
                 {
                     if(ga.name == "POSITION")
                     {
+                        if (build_meshlets)
+                        {
+                            const size_t stride = ga.format == VK_FORMAT_R32G32B32_SFLOAT ? sizeof(float) * 3
+                                                : ga.format == VK_FORMAT_R32G32B32A32_SFLOAT ? sizeof(float) * 4 : 0;
+                            if (!stride || ga.data.size() % stride != 0 || ga.data.size() / stride != ga.count)
+                                return fail("invalid or unsupported POSITION data for meshlets");
+                        }
                         if(!ga.data.empty())
                         {
                             if(ga.format == VK_FORMAT_R32G32B32_SFLOAT)
@@ -153,13 +170,102 @@ namespace gltf
                 pg.indices = pure::GeometryIndicesMeta{ *g.indexCount, g.indexType };
             }
 
-            // Build Meshlets if enabled and valid mesh data present
-            if (GetBuildMeshlets() && pg.positions.has_value() && !pg.positions->empty() && pg.indicesData.has_value() && pg.indices.has_value())
+            if (build_meshlets)
             {
+                if (!pg.positions || pg.positions->empty() || pg.positions->size() > UINT32_MAX)
+                    return fail("missing or too many positions for meshlets");
                 const size_t vertex_count = pg.positions->size();
-                const size_t index_count = pg.indices->count;
+                for (const auto &position : *pg.positions)
+                {
+                    for (int component = 0; component < 3; ++component)
+                    {
+                        uint32_t bits;
+                        std::memcpy(&bits, &position[component], sizeof(bits));
+                        if ((bits & 0x7f800000u) == 0x7f800000u)
+                            return fail("non-finite POSITION for meshlets");
+                    }
+                }
+                size_t source_count = vertex_count;
+                size_t width = 0;
+                if (g.indices || g.indexCount || g.indicesAccessorIndex)
+                {
+                    if (!g.indices || !g.indexCount)
+                        return fail("incomplete index data");
+                    width = g.indexType == IndexType::U8 ? 1
+                          : g.indexType == IndexType::U16 ? 2
+                          : g.indexType == IndexType::U32 ? 4 : 0;
+                    if (!width || g.indices->size() % width != 0
+                     || g.indices->size() / width != *g.indexCount)
+                        return fail("invalid index data");
+                    source_count = *g.indexCount;
+                }
+                const auto read_index = [&](const size_t j) -> uint32_t
+                {
+                    if (!width)
+                        return static_cast<uint32_t>(j);
+                    if (width == 1)
+                    {
+                        uint8_t value;
+                        std::memcpy(&value, g.indices->data() + j, 1);
+                        return value;
+                    }
+                    if (width == 2)
+                    {
+                        uint16_t value;
+                        std::memcpy(&value, g.indices->data() + j * 2, 2);
+                        return value;
+                    }
+                    uint32_t value;
+                    std::memcpy(&value, g.indices->data() + j * 4, 4);
+                    return value;
+                };
+                for (size_t j = 0; j < source_count; ++j)
+                    if (read_index(j) >= vertex_count)
+                        return fail("index exceeds POSITION count");
+                if (source_count < 3)
+                    return fail("triangle geometry has fewer than three indices");
+                size_t index_count;
+                if (g.primitiveType == PrimitiveType::Triangles)
+                {
+                    if (source_count % 3 != 0)
+                        return fail("triangle index count is not divisible by three");
+                    index_count = source_count;
+                }
+                else
+                {
+                    if (source_count - 2 > SIZE_MAX / 3)
+                        return fail("triangle index count overflows");
+                    index_count = (source_count - 2) * 3;
+                }
+                if (index_count > UINT32_MAX / sizeof(uint32_t)
+                    || index_count > SIZE_MAX / sizeof(uint32_t))
+                    return fail("too many triangle indices for meshlets");
+                pg.primitiveType = PrimitiveType::Triangles;
+                pg.indices = pure::GeometryIndicesMeta{index_count, IndexType::U32};
+                pg.indicesData.emplace();
+                pg.indicesData->resize(index_count * sizeof(uint32_t));
+                const auto write_index = [&](const size_t j, const uint32_t value)
+                {
+                    std::memcpy(pg.indicesData->data() + j * sizeof(value), &value, sizeof(value));
+                };
+                if (g.primitiveType == PrimitiveType::Triangles)
+                {
+                    for (size_t j = 0; j < index_count; ++j)
+                        write_index(j, read_index(j));
+                }
+                else
+                {
+                    for (size_t j = 2; j < source_count; ++j)
+                    {
+                        const size_t offset = (j - 2) * 3;
+                        write_index(offset, read_index(g.primitiveType == PrimitiveType::Fan
+                            ? 0 : j - (j % 2 ? 1 : 2)));
+                        write_index(offset + 1, read_index(g.primitiveType == PrimitiveType::Fan
+                            ? j - 1 : j - (j % 2 ? 2 : 1)));
+                        write_index(offset + 2, read_index(j));
+                    }
+                }
 
-                if (index_count >= 3 && pg.indices->indexType == IndexType::U32)
                 {
                     const uint32_t *indices = reinterpret_cast<const uint32_t*>(pg.indicesData->data());
                     const float *positions = reinterpret_cast<const float*>(pg.positions->data());
@@ -195,22 +301,23 @@ namespace gltf
 
                         const auto &last_meshlet = opt_meshlets[meshlet_count - 1];
                         const size_t total_meshlet_vertices = last_meshlet.vertex_offset + last_meshlet.vertex_count;
-                        const size_t total_meshlet_triangles = last_meshlet.triangle_offset + last_meshlet.triangle_count * 3;
-
                         md.vertices.assign(meshlet_vertices.begin(), meshlet_vertices.begin() + total_meshlet_vertices);
-                        md.triangles.assign(meshlet_triangles.begin(), meshlet_triangles.begin() + total_meshlet_triangles);
+                        md.triangles.reserve(index_count);
 
                         for (size_t mi = 0; mi < meshlet_count; ++mi)
                         {
                             const auto &om = opt_meshlets[mi];
                             pure::MeshletDescriptor desc{};
                             desc.vertex_offset = om.vertex_offset;
-                            desc.triangle_offset = om.triangle_offset / 3; // Index in u8vec3 / triangle units
+                            desc.triangle_offset = static_cast<uint32_t>(md.triangles.size() / 3);
                             desc.vertex_count = static_cast<uint8_t>(om.vertex_count);
                             desc.triangle_count = static_cast<uint8_t>(om.triangle_count);
                             desc.reserved16 = 0;
                             desc.reserved32 = 0;
                             md.descriptors.push_back(desc);
+                            md.triangles.insert(md.triangles.end(),
+                                meshlet_triangles.begin() + om.triangle_offset,
+                                meshlet_triangles.begin() + om.triangle_offset + om.triangle_count * 3);
 
                             meshopt_Bounds b = meshopt_computeMeshletBounds(
                                 &meshlet_vertices[om.vertex_offset],
@@ -241,10 +348,13 @@ namespace gltf
 
                         pg.meshlets = std::move(md);
                     }
+                    else
+                        return fail("meshlet generation produced no meshlets");
                 }
             }
 
             dstGeometry.push_back(std::move(pg));
         }
+        return true;
     }
 } // namespace gltf

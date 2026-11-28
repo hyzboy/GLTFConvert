@@ -60,7 +60,7 @@ namespace gltf
     }
     // Forward declarations (headers removed)
     void ImportMaterials(const fastgltf::Asset &asset,std::vector<GLTFMaterial> &materials);
-    void ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives);
+    bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error);
     void ImportMeshes(const fastgltf::Asset &asset,std::vector<GLTFMesh> &meshes);
     bool ImportNodes(const fastgltf::Asset &asset,std::vector<GLTFNode> &nodes);
     void ImportScenes(const fastgltf::Asset &asset,std::vector<GLTFScene> &scenes);
@@ -69,7 +69,7 @@ namespace gltf
     void ImportTextures(const fastgltf::Asset &asset,std::vector<GLTFTexture> &textures);
     void ImportSamplers(const fastgltf::Asset &asset,std::vector<GLTFSampler> &samplers);
 
-    bool ImportFastGLTF(const std::filesystem::path &inputPath,GLTFModel &outModel)
+    bool ImportFastGLTF(const std::filesystem::path &inputPath,GLTFModel &outModel,const char *&error)
     {
         // 先自己预筛必需扩展：fastgltf 的"必需扩展未启用"失败路径在本项目里不干净
         // （实测：打一行错误后进程挂住 >120s 或被 abort、rc=3，且不打印主程序的
@@ -119,7 +119,8 @@ namespace gltf
         ImportMaterials(asset,outModel.materials);
         outModel.primitives.clear();
         outModel.primitives.reserve([&] { std::size_t c=0; for(auto &m:asset.meshes) c+=m.primitives.size(); return c; }());
-        ImportPrimitives(asset,outModel.primitives);
+        if(!ImportPrimitives(asset,outModel.primitives,error))
+            return false;
         ImportMeshes(asset,outModel.meshes);
         if(!ImportNodes(asset,outModel.nodes))
         {
