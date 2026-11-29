@@ -1,3 +1,6 @@
 [submodule "meshoptimizer"]
 	path = meshoptimizer
 	url = https://github.com/zeux/meshoptimizer.git
+[submodule "DGF-SDK"]
+	path = DGF-SDK
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/DGF-SDK.git
