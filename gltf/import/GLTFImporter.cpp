@@ -11,6 +11,7 @@
 #include "gltf/GLTFModel.h"
 #include "gltf/import/GLTFExtensions.h"
 #include "common/VertexCompression.h"
+#include "pure/ClusterLod.h"
 
 namespace gltf
 {
@@ -18,6 +19,7 @@ namespace gltf
     static pure::NormalExportFormat g_normalExportFormat = pure::NormalExportFormat::V2UN8;
     static bool g_exportTangent = false;
     static bool g_buildMeshlets = true;
+    static pure::ClusterLodParams g_clusterLodParams;
 
     void SetAllowU8Indices(bool allow)
     {
@@ -57,6 +59,16 @@ namespace gltf
     bool GetBuildMeshlets()
     {
         return g_buildMeshlets;
+    }
+
+    void SetClusterLodParams(const pure::ClusterLodParams &params)
+    {
+        g_clusterLodParams = params;
+    }
+
+    const pure::ClusterLodParams &GetClusterLodParams()
+    {
+        return g_clusterLodParams;
     }
     // Forward declarations (headers removed)
     void ImportMaterials(const fastgltf::Asset &asset,std::vector<GLTFMaterial> &materials);

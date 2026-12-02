@@ -92,7 +92,8 @@ namespace gltf
                 const auto &u=std::get<fastgltf::sources::URI>(im.data);
 
                 oi.mimeType=MimeTypeToString(u.mimeType);
-                oi.uri=u.uri.string();
+                // fastgltf 1.x: sources::URI::uri 是 box<fastgltf::URI>
+                oi.uri=u.uri->string();
             }
         }
     }

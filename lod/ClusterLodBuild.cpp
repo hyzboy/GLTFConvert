@@ -1,0 +1,928 @@
+#include "lod/ClusterLodBuild.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+
+#include "meshoptimizer.h"
+#include "common/GeometryAttribute.h"
+#include "common/VkFormat.h"
+#include "lod/clusterlod.h"
+#include "lod/ClusterLodOracle.h"
+#include "lod/ClusterLodValidate.h"
+
+// 实现依据 doc/meshlet-lod-build-contract.md（配置表 §1.1、语义 §2、ABI §3、参数 §5、校验 §6、报告 §7）。
+namespace lod
+{
+    namespace
+    {
+        // clodBuild 回调返回值：本 group 被丢弃（不占用 group id，故保留 group 的 id 恒等于 lod_groups 下标）。
+        constexpr int kDiscardedGroup = -2;
+
+        // 与上游 demo 一致：整条 LOD-on 构建是单线程顺序过程，scratch 复用避免逐 cluster 分配。
+        struct BuildState
+        {
+            const float* positions = nullptr;
+            uint32_t vertex_count = 0;
+            const pure::ClusterLodParams* params = nullptr;
+            pure::MeshletData* md = nullptr;
+            ClusterLodStats* stats = nullptr;
+
+            std::vector<unsigned int> local_vertices;   // <= kMaxClusterVertices
+            std::vector<unsigned char> local_triangles; // <= kMaxClusterTriangles * 3
+            std::vector<unsigned char> referenced;      // per kept group: 是否被更粗 cluster 引用
+
+            int depth_limit = 255;
+            bool failed = false;
+            std::string message;
+        };
+
+        static bool StartsWith(const std::string& s, const char* prefix)
+        {
+            const size_t n = std::strlen(prefix);
+            return s.size() >= n && std::memcmp(s.data(), prefix, n) == 0;
+        }
+
+        // 参与误差度量的属性：连续型外观属性。POSITION 是几何输入；JOINTS_*/WEIGHTS_* 是离散 id
+        // 或归一化权重，按连续浮点处理会误导误差度量，v1 明确排除（见 contract §1.2）。
+        static bool IsLodAttribute(const std::string& name)
+        {
+            return StartsWith(name, "NORMAL")
+                || StartsWith(name, "TANGENT")
+                || StartsWith(name, "TEXCOORD")
+                || StartsWith(name, "COLOR");
+        }
+
+        struct FormatInfo
+        {
+            uint32_t components;
+            uint32_t bytes;
+            // 0=有符号整数 1=无符号整数 2=float32 3=float64
+            int kind;
+        };
+
+#define LOD_FMT(name, c, b, k) \
+    case name: info.components = (c); info.bytes = (b); info.kind = (k); return true;
+
+        static bool DescribeFormat(VkFormat format, FormatInfo& info)
+        {
+            switch (format)
+            {
+                LOD_FMT(PF_R8I, 1, 1, 0) LOD_FMT(PF_RG8I, 2, 1, 0) LOD_FMT(PF_RGB8I, 3, 1, 0) LOD_FMT(PF_RGBA8I, 4, 1, 0)
+                LOD_FMT(PF_R16I, 1, 2, 0) LOD_FMT(PF_RG16I, 2, 2, 0) LOD_FMT(PF_RGB16I, 3, 2, 0) LOD_FMT(PF_RGBA16I, 4, 2, 0)
+                LOD_FMT(PF_R32I, 1, 4, 0) LOD_FMT(PF_RG32I, 2, 4, 0) LOD_FMT(PF_RGB32I, 3, 4, 0) LOD_FMT(PF_RGBA32I, 4, 4, 0)
+                LOD_FMT(PF_R8U, 1, 1, 1) LOD_FMT(PF_RG8U, 2, 1, 1) LOD_FMT(PF_RGB8U, 3, 1, 1) LOD_FMT(PF_RGBA8U, 4, 1, 1)
+                LOD_FMT(PF_R16U, 1, 2, 1) LOD_FMT(PF_RG16U, 2, 2, 1) LOD_FMT(PF_RGB16U, 3, 2, 1) LOD_FMT(PF_RGBA16U, 4, 2, 1)
+                LOD_FMT(PF_R32U, 1, 4, 1) LOD_FMT(PF_RG32U, 2, 4, 1) LOD_FMT(PF_RGB32U, 3, 4, 1) LOD_FMT(PF_RGBA32U, 4, 4, 1)
+                LOD_FMT(PF_R8SN, 1, 1, 0) LOD_FMT(PF_RG8SN, 2, 1, 0) LOD_FMT(PF_RGB8SN, 3, 1, 0) LOD_FMT(PF_RGBA8SN, 4, 1, 0)
+                LOD_FMT(PF_R16SN, 1, 2, 0) LOD_FMT(PF_RG16SN, 2, 2, 0) LOD_FMT(PF_RGB16SN, 3, 2, 0) LOD_FMT(PF_RGBA16SN, 4, 2, 0)
+                LOD_FMT(PF_R8UN, 1, 1, 1) LOD_FMT(PF_RG8UN, 2, 1, 1) LOD_FMT(PF_RGB8UN, 3, 1, 1) LOD_FMT(PF_RGBA8UN, 4, 1, 1)
+                LOD_FMT(PF_R16UN, 1, 2, 1) LOD_FMT(PF_RG16UN, 2, 2, 1) LOD_FMT(PF_RGB16UN, 3, 2, 1) LOD_FMT(PF_RGBA16UN, 4, 2, 1)
+                LOD_FMT(PF_R32F, 1, 4, 2) LOD_FMT(PF_RG32F, 2, 4, 2) LOD_FMT(PF_RGB32F, 3, 4, 2) LOD_FMT(PF_RGBA32F, 4, 4, 2)
+                LOD_FMT(PF_R16F, 1, 2, 2) LOD_FMT(PF_RG16F, 2, 2, 2) LOD_FMT(PF_RGB16F, 3, 2, 2) LOD_FMT(PF_RGBA16F, 4, 2, 2)
+                LOD_FMT(PF_R64F, 1, 8, 3) LOD_FMT(PF_RG64F, 2, 8, 3) LOD_FMT(PF_RGB64F, 3, 8, 3) LOD_FMT(PF_RGBA64F, 4, 8, 3)
+            default:
+                return false;
+            }
+        }
+#undef LOD_FMT
+
+        // 半精度 → 单精度：走 double 中间量，避免手写位操作的次正规数错误；Inf/NaN 由调用侧 isfinite 过滤。
+        static float HalfToFloat(uint16_t h)
+        {
+            const int exp = (h >> 10) & 0x1F;
+            const int mant = h & 0x3FF;
+            double v;
+            if (exp == 0)
+                v = double(mant) * 5.9604644775390625e-8; // 2^-24
+            else if (exp == 0x1F)
+                v = std::numeric_limits<double>::infinity();
+            else
+                v = std::ldexp(double(mant + 1024), exp - 25);
+            return (h & 0x8000u) ? float(-v) : float(v);
+        }
+
+        // 整数与归一化分量按类型值域归一到 [0,1] / [-1,1]，避免 u8 颜色（0..255）在误差度量里压过位置项。
+        static float NormalizeInteger(int kind, uint32_t bytes, double raw)
+        {
+            switch (kind * 16 + int(bytes))
+            {
+            case 0 * 16 + 1: return float(raw / 127.0);   // i8
+            case 0 * 16 + 2: return float(raw / 32767.0); // i16
+            case 0 * 16 + 4: return float(raw / 2147483647.0);
+            case 1 * 16 + 1: return float(raw / 255.0);   // u8
+            case 1 * 16 + 2: return float(raw / 65535.0); // u16
+            case 1 * 16 + 4: return float(raw / 4294967295.0);
+            default: return float(raw);
+            }
+        }
+
+        static float ReadComponent(const std::byte* p, const FormatInfo& fi)
+        {
+            switch (fi.kind * 16 + int(fi.bytes))
+            {
+            case 0 * 16 + 1: return NormalizeInteger(0, 1, double(*reinterpret_cast<const int8_t*>(p)));
+            case 0 * 16 + 2: return NormalizeInteger(0, 2, double(*reinterpret_cast<const int16_t*>(p)));
+            case 0 * 16 + 4: return NormalizeInteger(0, 4, double(*reinterpret_cast<const int32_t*>(p)));
+            case 1 * 16 + 1: return NormalizeInteger(1, 1, double(*reinterpret_cast<const uint8_t*>(p)));
+            case 1 * 16 + 2: return NormalizeInteger(1, 2, double(*reinterpret_cast<const uint16_t*>(p)));
+            case 1 * 16 + 4: return NormalizeInteger(1, 4, double(*reinterpret_cast<const uint32_t*>(p)));
+            case 2 * 16 + 4: return *reinterpret_cast<const float*>(p);
+            case 2 * 16 + 2: return HalfToFloat(*reinterpret_cast<const uint16_t*>(p));
+            case 3 * 16 + 8: return float(*reinterpret_cast<const double*>(p));
+            default: return 0.f;
+            }
+        }
+
+        // 把源属性解码成 vertex_count * components 的交错 float；不支持的属性跳过并计数。
+        static void DecodeAttributes(const std::vector<GeometryAttribute>& src, uint32_t vertex_count,
+            std::vector<float>& out, ClusterLodStats& stats)
+        {
+            // 上限 31：attribute_protect_mask 用 (1u << components) - 1 构造，32 位移为未定义行为
+            constexpr uint32_t kMaxComponents = 31;
+
+            std::vector<std::vector<float>> kept;
+            uint32_t components = 0;
+
+            for (const GeometryAttribute& ga : src)
+            {
+                if (!IsLodAttribute(ga.name))
+                    continue;
+                if (ga.count != vertex_count)
+                {
+                    ++stats.attr_skipped; // 与位置顶点数不一致，无法对齐
+                    continue;
+                }
+                FormatInfo fi{};
+                if (!DescribeFormat(ga.format, fi))
+                {
+                    ++stats.attr_skipped;
+                    continue;
+                }
+                if (fi.components > kMaxComponents - components)
+                {
+                    ++stats.attr_skipped; // 超出 32 分量上限，截断剩余属性
+                    continue;
+                }
+                const size_t stride = size_t(fi.components) * fi.bytes;
+                if (ga.data.size() < stride * size_t(vertex_count))
+                {
+                    ++stats.attr_skipped;
+                    continue;
+                }
+
+                std::vector<float> decoded(size_t(vertex_count) * fi.components);
+                bool finite = true;
+                for (uint32_t v = 0; v < vertex_count && finite; ++v)
+                {
+                    const std::byte* base = ga.data.data() + size_t(v) * stride;
+                    for (uint32_t c = 0; c < fi.components; ++c)
+                    {
+                        const float f = ReadComponent(base + size_t(c) * fi.bytes, fi);
+                        if (!std::isfinite(f))
+                        {
+                            finite = false;
+                            break;
+                        }
+                        decoded[size_t(v) * fi.components + c] = f;
+                    }
+                }
+                if (!finite)
+                {
+                    ++stats.attr_skipped;
+                    continue;
+                }
+
+                kept.push_back(std::move(decoded));
+                components += fi.components;
+                ++stats.attr_used;
+            }
+
+            if (kept.empty())
+            {
+                stats.attr_components = 0;
+                return;
+            }
+
+            out.assign(size_t(vertex_count) * components, 0.f);
+            for (size_t v = 0; v < vertex_count; ++v)
+            {
+                size_t dst = v * components;
+                for (const std::vector<float>& a : kept)
+                {
+                    const uint32_t c = uint32_t(a.size() / vertex_count);
+                    std::memcpy(&out[dst], &a[v * c], sizeof(float) * c);
+                    dst += c;
+                }
+            }
+            stats.attr_components = components;
+        }
+
+        static void Fail(BuildState& st, const char* message)
+        {
+            if (!st.failed)
+            {
+                st.failed = true;
+                st.message = message;
+            }
+        }
+
+        // clodBuild 输出回调：收到的是「更细」的一组成员，由我们分配该组 id。
+        // 注意 clusters[i].indices 指向会被复用的缓冲区，必须立即拷成 local 形式。
+        static int ClusterOutputCallback(void* context, clodGroup group, const clodCluster* clusters, size_t cluster_count)
+        {
+            BuildState& st = *static_cast<BuildState*>(context);
+            const pure::ClusterLodParams& params = *st.params;
+            pure::MeshletData& md = *st.md;
+
+            if (st.failed || cluster_count == 0)
+            {
+                if (!st.failed)
+                    Fail(st, "clodBuild emitted an empty group");
+                return kDiscardedGroup;
+            }
+
+            bool drop = false;
+
+            // 深度上限（含 uint8 depth 的可表示范围）
+            if (group.depth > st.depth_limit)
+                drop = true;
+
+            // 误差上限（方向关键）：group.simplified.error 描述「本组将简化出的更粗 cluster」的误差，
+            // 所以超预算时要丢弃的是更粗那一层，而不是本组——本组 cluster 的自身误差取自其生产者组 refined
+            // （-1 = 原始几何，误差 0）。旧写法用 group.simplified.error 判本组，会把 fine 层连同源几何一起删掉。
+            if (!drop && params.error > 0.f)
+            {
+                for (size_t i = 0; i < cluster_count; ++i)
+                {
+                    const int r = clusters[i].refined;
+                    if (r >= 0 && size_t(r) < md.lod_groups.size() && md.lod_groups[size_t(r)].error > params.error)
+                    {
+                        drop = true;
+                        break;
+                    }
+                }
+            }
+
+            // 单调闭包：成员引用的更细组若已被丢弃，本组必须一并丢弃
+            if (!drop)
+            {
+                for (size_t i = 0; i < cluster_count; ++i)
+                {
+                    const int r = clusters[i].refined;
+                    if (r == kDiscardedGroup || (r >= 0 && (size_t(r) >= st.referenced.size())))
+                    {
+                        drop = true;
+                        break;
+                    }
+                }
+            }
+
+            if (drop)
+            {
+                ++st.stats->dropped_groups;
+                st.stats->dropped_clusters += uint32_t(cluster_count);
+                return kDiscardedGroup;
+            }
+
+            const uint32_t group_id = uint32_t(md.lod_groups.size());
+            const uint32_t first = uint32_t(md.descriptors.size());
+
+            pure::ClusterGroupRecord gr{};
+            gr.depth = group.depth;
+            gr.member_offset = uint32_t(md.lod_members.size());
+            gr.member_count = uint32_t(cluster_count);
+            gr.flags = 0;
+            gr.center[0] = group.simplified.center[0];
+            gr.center[1] = group.simplified.center[1];
+            gr.center[2] = group.simplified.center[2];
+            gr.radius = group.simplified.radius;
+            gr.error = group.simplified.error; // 原样保留（含 FLT_MAX 停滞标记）；终态判定在 FinalizeGroups 中按引用关系统一处理
+            gr.cluster_first = first;
+            gr.cluster_limit = uint32_t(cluster_count);
+            gr.reserved32 = 0;
+
+            for (size_t i = 0; i < cluster_count; ++i)
+            {
+                const clodCluster& c = clusters[i];
+
+                if (c.index_count == 0 || c.index_count % 3 != 0)
+                {
+                    Fail(st, "cluster index count is not a multiple of 3");
+                    return kDiscardedGroup;
+                }
+                const size_t triangle_count = c.index_count / 3;
+                if (triangle_count > pure::kMaxClusterTriangles || c.vertex_count > pure::kMaxClusterVertices || c.vertex_count == 0)
+                {
+                    Fail(st, "cluster exceeds vertex/triangle caps");
+                    return kDiscardedGroup;
+                }
+
+                st.local_triangles.resize(c.index_count);
+                st.local_vertices.resize(c.vertex_count);
+                const size_t unique = clodLocalIndices(st.local_vertices.data(), st.local_triangles.data(), c.indices, c.index_count);
+                if (unique != c.vertex_count)
+                {
+                    Fail(st, "clodLocalIndices disagrees with cluster vertex count");
+                    return kDiscardedGroup;
+                }
+
+                pure::MeshletDescriptor desc{};
+                desc.vertex_offset = uint32_t(md.vertices.size());
+                desc.triangle_offset = uint32_t(md.triangles.size() / 3);
+                desc.vertex_count = uint8_t(c.vertex_count);
+                desc.triangle_count = uint8_t(triangle_count);
+                desc.reserved16 = 0;
+                desc.reserved32 = 0;
+
+                pure::ClusterRecord cr{};
+                cr.vertex_offset = desc.vertex_offset;
+                cr.triangle_offset = desc.triangle_offset;
+                cr.bounds_index = uint32_t(md.bounds.size());
+                cr.owner_group = group_id;
+                cr.refined_group = c.refined;
+                cr.vertex_count = desc.vertex_count;
+                cr.triangle_count = desc.triangle_count;
+                cr.depth = uint8_t(group.depth);
+                cr.reserved8 = 0;
+                cr.flags = (c.refined < 0) ? pure::kClusterFlagLeaf : 0u;
+                cr.reserved16 = 0;
+                cr.reserved32 = 0;
+
+                meshopt_Bounds b = meshopt_computeMeshletBounds(st.local_vertices.data(), st.local_triangles.data(),
+                    triangle_count, st.positions, st.vertex_count, sizeof(float) * 3);
+
+                pure::MeshletBounds mb{};
+                mb.center[0] = b.center[0];
+                mb.center[1] = b.center[1];
+                mb.center[2] = b.center[2];
+                // 保守半径：cluster 的替代误差计入剔除球（上游 bounds 不含 error，见 contract §3.5）
+                mb.radius = b.radius + (c.bounds.error > 0.f && std::isfinite(c.bounds.error) ? c.bounds.error : 0.f);
+                mb.cone_apex[0] = b.cone_apex[0];
+                mb.cone_apex[1] = b.cone_apex[1];
+                mb.cone_apex[2] = b.cone_apex[2];
+                mb.cone_axis[0] = b.cone_axis[0];
+                mb.cone_axis[1] = b.cone_axis[1];
+                mb.cone_axis[2] = b.cone_axis[2];
+                mb.cone_cutoff = b.cone_cutoff;
+                mb.cone_axis_s8[0] = b.cone_axis_s8[0];
+                mb.cone_axis_s8[1] = b.cone_axis_s8[1];
+                mb.cone_axis_s8[2] = b.cone_axis_s8[2];
+                mb.cone_cutoff_s8 = b.cone_cutoff_s8;
+
+                if (!std::isfinite(mb.center[0]) || !std::isfinite(mb.center[1]) || !std::isfinite(mb.center[2]) || !std::isfinite(mb.radius))
+                {
+                    Fail(st, "cluster bounds are not finite");
+                    return kDiscardedGroup;
+                }
+
+                md.descriptors.push_back(desc);
+                md.lod_clusters.push_back(cr);
+                md.bounds.push_back(mb);
+                md.vertices.insert(md.vertices.end(), st.local_vertices.begin(), st.local_vertices.begin() + c.vertex_count);
+                md.triangles.insert(md.triangles.end(), st.local_triangles.begin(), st.local_triangles.begin() + c.index_count);
+                md.lod_members.push_back(first + uint32_t(i));
+
+                if (c.refined >= 0)
+                {
+                    if (size_t(c.refined) >= st.referenced.size())
+                        st.referenced.resize(size_t(c.refined) + 1, 0);
+                    st.referenced[size_t(c.refined)] = 1;
+                }
+
+                ++st.stats->clusters;
+                st.stats->tri_leaf += (c.refined < 0) ? uint32_t(triangle_count) : 0u;
+            }
+
+            if (group_id >= st.referenced.size())
+                st.referenced.resize(group_id + 1, 0);
+            md.lod_groups.push_back(gr);
+
+            if (group.depth >= int(st.stats->levels))
+                st.stats->levels = uint32_t(group.depth) + 1;
+
+            return int(group_id);
+        }
+
+        // terminal ⟺ 没有任何已存储 cluster 引用该组。
+        static void FinalizeGroups(BuildState& st, ClusterLodStats& stats)
+        {
+            pure::MeshletData& md = *st.md;
+
+            for (size_t g = 0; g < md.lod_groups.size(); ++g)
+            {
+                pure::ClusterGroupRecord& gr = md.lod_groups[g];
+                const bool terminal = (g >= st.referenced.size() || st.referenced[g] == 0);
+                if (terminal)
+                {
+                    gr.flags |= pure::kClusterGroupFlagTerminal;
+                    // 契约：terminal 组「无更粗替代」，误差写成 FLT_MAX（与上游一致），
+                    // 这样纯误差形式的剔除规则恒选中该层，不会在 DAG 顶部留下空洞。
+                    gr.error = FLT_MAX;
+                    ++stats.terminal_groups;
+                }
+                else
+                {
+                    // 被引用的组必须携带有限的累积误差；FLT_MAX 表示上游停滞，按契约不可作为可替换组
+                    if (!(gr.error >= 0.f) || gr.error >= FLT_MAX)
+                    {
+                        Fail(st, "referenced group carries non-finite or stalled error");
+                        return;
+                    }
+                    stats.error_max = std::max(stats.error_max, gr.error);
+                    stats.error_mean += double(gr.error);
+                    // 逐层误差阶梯：用于标定 lod_error（contract 第 1.1 节误差量级说明）
+                    if (stats.depth_err.size() <= size_t(gr.depth))
+                        stats.depth_err.resize(size_t(gr.depth) + 1, 0.f);
+                    stats.depth_err[size_t(gr.depth)] = std::max(stats.depth_err[size_t(gr.depth)], gr.error);
+                }
+            }
+
+            if (stats.groups > stats.terminal_groups)
+                stats.error_mean /= double(stats.groups - stats.terminal_groups);
+
+            // §6.13 由构造保证：生产组误差球必须覆盖它生产出的更粗 cluster。
+            // meshoptimizer 的 clodGroup::simplified 球只界定「本组几何」，而简化出的粗
+            // cluster 球可能略大（实测 FlightHelmet 超出 0.033），故按消费关系向外膨胀。
+            // 膨胀方向是保守的：只会让 runtime 更早细化，不会产生空洞或重复。
+            {
+                float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+                float hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+                for (const pure::MeshletBounds& b : md.bounds)
+                {
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        lo[k] = (std::min)(lo[k], b.center[k] - b.radius);
+                        hi[k] = (std::max)(hi[k], b.center[k] + b.radius);
+                    }
+                }
+                double extent = 0.0;
+                for (int k = 0; k < 3; ++k)
+                    extent += std::pow(double(hi[k] - lo[k]), 2.0);
+                // 与 ClusterLodValidate 的自动容差同式
+                const float eps = 1e-4f * static_cast<float>(std::sqrt(extent) + 1.0);
+
+                for (const pure::ClusterRecord& cr : md.lod_clusters)
+                {
+                    if (cr.refined_group < 0 || size_t(cr.refined_group) >= md.lod_groups.size())
+                        continue;
+                    pure::ClusterGroupRecord& pr = md.lod_groups[uint32_t(cr.refined_group)];
+                    if (pr.flags & pure::kClusterGroupFlagTerminal)
+                        continue; // FLT_MAX 误差恒覆盖，无需膨胀
+                    const pure::MeshletBounds& b = md.bounds[cr.bounds_index];
+                    const double dx = double(b.center[0]) - double(pr.center[0]);
+                    const double dy = double(b.center[1]) - double(pr.center[1]);
+                    const double dz = double(b.center[2]) - double(pr.center[2]);
+                    const double want = std::sqrt(dx * dx + dy * dy + dz * dz) + double(b.radius)
+                        - 2.0 * double(pr.error) - double(eps);
+                    if (want > double(pr.radius) + double(eps))
+                    {
+                        pr.radius = float(want) + eps; // 再留一份容差，避免 float 舍入卡在边界
+                        ++stats.dilated_groups;
+                    }
+                }
+            }
+
+            // 引用完整性（廉价自检，B7 有完整校验器）
+            for (size_t i = 0; i < md.lod_clusters.size(); ++i)
+            {
+                const pure::ClusterRecord& cr = md.lod_clusters[i];
+                if (cr.owner_group >= md.lod_groups.size())
+                {
+                    Fail(st, "cluster owner_group out of range");
+                    return;
+                }
+                if (cr.refined_group != pure::kClusterGroupNoneFile && cr.refined_group >= md.lod_groups.size())
+                {
+                    Fail(st, "cluster refined_group out of range");
+                    return;
+                }
+                if (cr.refined_group == uint32_t(kDiscardedGroup))
+                {
+                    Fail(st, "cluster references a discarded group");
+                    return;
+                }
+            }
+
+            // 叶子 id 升序（存储顺序即 depth 递增，叶子恒在最前，仍显式排序保证 ABI 约定）
+            md.lod_leaf_ids.clear();
+            for (size_t i = 0; i < md.lod_clusters.size(); ++i)
+                if (md.lod_clusters[i].refined_group < 0)
+                    md.lod_leaf_ids.push_back(uint32_t(i));
+
+            // 最粗 cut = 所有 terminal 组（DAG 顶层）的 cluster 集合。
+            // terminal 组无更粗替代，其 cluster 覆盖各自区域且互不重叠，构成一次合法 cut；
+            // 误差阈值再高也不会比它更省，故 tri_lowest 是该资产可达到的最小三角数。
+            // 注意与 cluster.refined_group 方向无关：refined_group 指向更细的子组，顶层判定只看组级引用关系。
+            for (size_t i = 0; i < md.lod_clusters.size(); ++i)
+            {
+                const pure::ClusterRecord& cr = md.lod_clusters[i];
+                if (md.lod_groups[cr.owner_group].flags & pure::kClusterGroupFlagTerminal)
+                    stats.tri_lowest += cr.triangle_count;
+            }
+            // 以 lod_error 为阈值时的 cut 开销：runtime 剔除规则的离线全扫描等价形式（contract 第 2/8.2 节）。
+            // group.error =「本组简化出的更粗 cluster 的累计误差」（上游 clodGroup::simplified 语义），
+            // terminal 组写 FLT_MAX 表示无更粗替代，故规则可纯用误差表达：
+            //   渲染 cluster x ⟺ error(owner(x)) > threshold ∧ (x.refined == none ∨ error(x.refined) <= threshold)
+            const float threshold = st.params->error;
+            for (size_t i = 0; i < md.lod_clusters.size(); ++i)
+            {
+                const pure::ClusterRecord& cr = md.lod_clusters[i];
+                if (!(md.lod_groups[cr.owner_group].error > threshold))
+                    continue; // 更粗替代在预算内，本 cluster 不渲染
+                if (cr.refined_group != pure::kClusterGroupNoneFile &&
+                    !(md.lod_groups[cr.refined_group].error <= threshold))
+                    continue; // 自身误差超预算，回落到更细的一层
+                stats.tri_budget += cr.triangle_count;
+            }
+        }
+
+        static clodConfig MakeConfig(const pure::ClusterLodParams& params)
+
+        {
+            clodConfig config = clodDefaultConfig(pure::kMaxClusterTriangles);
+
+            config.max_vertices = pure::kMaxClusterVertices;
+            config.max_triangles = pure::kMaxClusterTriangles;
+            if (params.min_triangles > 0)
+                config.min_triangles = size_t(params.min_triangles);
+
+            config.partition_spatial = true;
+            config.partition_sort = false;
+            config.partition_size = size_t(params.group_size);
+
+            config.cluster_spatial = false;
+            config.cluster_fill_weight = 0.f;
+            config.cluster_split_factor = 2.0f;
+
+            config.optimize_clusters = true;
+            config.optimize_clusters_level = 1;
+            config.optimize_bounds = true;
+
+            config.simplify_ratio = params.reduction;
+            // 上游「停滞」判定门限：简化结果体积 > 合并体积*0.85 视为无法继续压缩 -> 该组终态。
+            // 因此 lod_reduction 必须显著小于 0.85，否则每个 depth-0 组都直接终态（DAG 退化为单层）；
+            // 反过来放大该门限会让压缩链永不收敛（实测 reduction>=0.9 时 240s 不结束），故在参数校验里限制上限。
+            config.simplify_threshold = 0.85f;
+            config.simplify_error_merge_previous = 1.0f;
+            config.simplify_error_merge_additive = 0.0f;
+            config.simplify_error_factor_sloppy = 2.0f;
+            config.simplify_error_edge_limit = 0.f;
+            config.simplify_error_clamped = true;
+            // permissive 允许跨属性接缝简化，因此必须配合 attribute_protect_mask（见上）标记接缝；
+            // 关闭 permissive 会让简化器无法处理缝合网格，粗层误差反而暴涨（实测 0.587 -> 见 §1.1）。
+            config.simplify_permissive = true;
+            config.simplify_fallback_permissive = false; // 已是主路径，无需回退
+            // contract §1.1：上游默认 true，此处按契约关闭。sloppy 回退会跨属性接缝重连顶点，
+            // 在 oct 法线 / UV 接缝处产生可见跳变；关闭后无法严格简化的层级被判为停滞（terminal），
+            // 结构仍然封闭，由报告 levels / tri_lowest 暴露"约不粗"的事实。
+            config.simplify_fallback_sloppy = false;
+            config.simplify_regularize = false;
+            config.simplify_preserve_folds = false;
+            config.simplify_dilate_borders = false; // 会就地改写 positions
+
+            return config;
+        }
+    } // namespace
+
+    bool BuildClusterDag(const float* positions, uint32_t vertex_count,
+        const uint32_t* indices, uint32_t triangle_count,
+        const std::vector<GeometryAttribute>* attributes,
+        const pure::ClusterLodParams& params,
+        pure::MeshletData& md, ClusterLodStats& stats, std::string& error)
+    {
+        error.clear();
+        stats = ClusterLodStats{};
+
+        if (!params.enabled)
+        {
+            error = "BuildClusterDag requires enabled params";
+            return false;
+        }
+        if (!positions || vertex_count == 0 || !indices || triangle_count == 0)
+        {
+            error = "invalid geometry input for cluster LOD";
+            return false;
+        }
+        // 上限来自 MakeConfig 的「停滞」门限 0.85：lod_reduction >= 0.85 时每个 depth-0 组都被判为停滞，
+        // DAG 退化为单层（实测 DamagedHelmet: reduction=0.9 -> levels=1 / dropped=0/0），静默失去 LOD 意义。
+        if (params.reduction <= 0.f || params.reduction >= 0.8f)
+        {
+            error = "lod_reduction must be in (0, 0.8): per-level target ratio too close to 1 makes the simplifier consider every group stuck (no coarser levels are built)";
+            return false;
+        }
+        if (params.group_size < 1 || params.group_size > 1024)
+        {
+            error = "lod_group_size must be in [1, 1024]";
+            return false;
+        }
+        if (params.min_triangles < 0 || params.min_triangles >= int(pure::kMaxClusterTriangles))
+        {
+            error = "lod_min_triangles must be < 124";
+            return false;
+        }
+        // lod_error <= 0（默认 -1）= 自动模式：不做离线裁剪，保留完整 DAG（等价于阈值无穷大）。
+        // 理由：lod_error 是「位置+属性」合并的局部空间绝对误差，绝对值无法跨模型迁移；
+        // 而运行时（阶段 C）会按实例像素误差（design 8.2）自行选层，离线阈值只是省内存/省构建时间的裁剪手段。
+        // 终态组用 FLT_MAX 表达「无更粗替代」，所以阈值必须严格小于它，否则顶层无任何 cluster 满足剔除规则。
+        pure::ClusterLodParams clamped = params;
+        stats.error_used = params.error;
+
+        int depth_limit = 255;
+        if (params.max_depth > 0 && params.max_depth < depth_limit)
+            depth_limit = params.max_depth;
+
+        std::vector<float> decoded;
+        if (attributes && !attributes->empty())
+            DecodeAttributes(*attributes, vertex_count, decoded, stats);
+
+        md = pure::MeshletData{};
+
+        BuildState st;
+        st.positions = positions;
+        st.vertex_count = vertex_count;
+        st.params = &clamped;
+        st.md = &md;
+        st.stats = &stats;
+        st.depth_limit = depth_limit;
+        st.local_vertices.reserve(pure::kMaxClusterVertices);
+        st.local_triangles.reserve(pure::kMaxClusterTriangles * 3);
+
+        clodConfig config = MakeConfig(clamped);
+
+        // 报告用：局部 AABB 对角线长度。lod_error 是局部空间绝对误差，给出尺度才能判断量级是否合理。
+        {
+            float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+            float hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+            for (uint32_t v = 0; v < vertex_count; ++v)
+            {
+                for (int a = 0; a < 3; ++a)
+                {
+                    const float x = positions[v * 3 + a];
+                    if (!std::isfinite(x))
+                        continue;
+                    lo[a] = std::min(lo[a], x);
+                    hi[a] = std::max(hi[a], x);
+                }
+            }
+            float d2 = 0.f;
+            for (int a = 0; a < 3; ++a)
+            {
+                const float e = hi[a] - lo[a];
+                if (e > 0.f)
+                    d2 += e * e;
+            }
+            stats.extent = std::sqrt(d2);
+        }
+
+        if (params.error <= 0.f || !std::isfinite(params.error))
+        {
+            clamped.error = FLT_MAX * 0.5f; // 自动：离线不裁剪，保留完整 DAG
+            stats.error_auto = true;
+        }
+        else
+        {
+            clamped.error = params.error;
+            stats.error_auto = false;
+        }
+        if (!(clamped.error < FLT_MAX * 0.5f))
+            clamped.error = FLT_MAX * 0.5f;
+        stats.error_used = clamped.error;
+
+        clodMesh mesh = {};
+        mesh.indices = indices;
+        mesh.index_count = triangle_count * 3;
+        mesh.vertex_count = vertex_count;
+        mesh.vertex_positions = positions;
+        mesh.vertex_positions_stride = sizeof(float) * 3;
+        mesh.vertex_attributes = decoded.empty() ? nullptr : decoded.data();
+        mesh.vertex_attributes_stride = stats.attr_components ? sizeof(float) * stats.attr_components : 0;
+        mesh.vertex_lock = nullptr;
+        mesh.attribute_count = stats.attr_components;
+        // 保护所有属性分量的不连续（UV 接缝、法线八面体接缝、顶点色断口）。
+        // clodBuild 会把位置重合但属性不同的顶点标记为 protect，permissive 简化即不会跨缝焊接。
+        mesh.attribute_protect_mask = stats.attr_components ? ((1u << stats.attr_components) - 1u) : 0u;
+
+        std::vector<float> weights;
+        if (stats.attr_components)
+        {
+            // 0.5 与上游 demo/nanite.cpp 一致：法线/UV 的归一化跳变（可达 1~2）若以 1.0 计入误差，
+            // 会淹没位置误差，使 lod_error 不再是几何量纲。
+            weights.assign(stats.attr_components, 0.5f);
+            mesh.attribute_weights = weights.data();
+        }
+
+        clodBuild(config, mesh, &st, &ClusterOutputCallback);
+
+        if (st.failed)
+        {
+            error = st.message;
+            return false;
+        }
+        if (md.lod_groups.empty() || md.descriptors.empty())
+        {
+            error = "cluster LOD build produced no groups";
+            return false;
+        }
+
+        stats.groups = uint32_t(md.lod_groups.size());
+        FinalizeGroups(st, stats);
+        if (st.failed)
+        {
+            error = st.message;
+            return false;
+        }
+
+        stats.leaf_clusters = uint32_t(md.lod_leaf_ids.size());
+        if (stats.tri_leaf != triangle_count)
+        {
+            error = "leaf clusters do not cover the source triangles exactly once";
+            return false;
+        }
+
+        if (params.target_triangles > 0)
+        {
+            stats.target_met = (stats.tri_lowest <= uint32_t(params.target_triangles));
+            if (!stats.target_met && params.strict_target)
+            {
+                error = "coarsest LOD cut exceeds lod_target_triangles (strict_target)";
+                return false;
+            }
+        }
+
+        // §6.17/§6.19 需要 cut 阈值，而阈值不写入文件（§3.1 无该字段），故在构建期闭合：
+        // 以实际生效的 error_used 做一次全量扫描，确认离线预裁剪与运行时选择规则一致。
+        {
+            ClusterDagValidateOptions vo;
+            vo.cut_threshold = stats.error_used;
+            vo.source_indices = indices;
+            vo.source_triangle_count = triangle_count;
+            vo.geometry_vertex_count = vertex_count;
+            std::string verr;
+            if (!ValidateClusterDag(md, vo, verr))
+            {
+                error = "built cluster DAG violates contract: " + verr;
+                return false;
+            }
+        }
+
+        // B7：CPU 全扫描 cut oracle（独立实现，与上面的规则校验互为对拍）。
+        // 它逐个阈值重建 cut 并验证「每个叶子恰好被一个选中 cluster 覆盖」，
+        // 同时核对 tri_budget 统计与相机口径下的远/近行为。
+        {
+            ClusterLodOracleReport ore;
+            std::string oerr;
+            if (!RunClusterLodOracleSelfCheck(md, stats.depth_err, stats.error_used,
+                stats.error_auto, stats.tri_budget, ore, oerr))
+            {
+                error = "cluster LOD oracle rejected the DAG: " + oerr;
+                return false;
+            }
+            stats.oracle = ore.text;
+        }
+
+        return true;
+    }
+
+    bool SynthesizeLeafOnlyDag(pure::MeshletData& md, std::string& error)
+    {
+        error.clear();
+
+        if (md.descriptors.size() != md.bounds.size())
+        {
+            error = "meshlet descriptors and bounds are out of sync";
+            return false;
+        }
+        if (md.descriptors.empty())
+        {
+            md.lod_clusters.clear();
+            md.lod_groups.clear();
+            md.lod_members.clear();
+            md.lod_leaf_ids.clear();
+            return true;
+        }
+
+        md.lod_clusters.clear();
+        md.lod_groups.clear();
+        md.lod_members.clear();
+        md.lod_leaf_ids.clear();
+        md.lod_clusters.reserve(md.descriptors.size());
+        md.lod_groups.reserve(md.descriptors.size());
+        md.lod_members.reserve(md.descriptors.size());
+        md.lod_leaf_ids.reserve(md.descriptors.size());
+
+        for (size_t i = 0; i < md.descriptors.size(); ++i)
+        {
+            const pure::MeshletDescriptor& desc = md.descriptors[i];
+            const pure::MeshletBounds& mb = md.bounds[i];
+
+            if (!std::isfinite(mb.center[0]) || !std::isfinite(mb.center[1]) || !std::isfinite(mb.center[2]) || !std::isfinite(mb.radius))
+            {
+                error = "meshlet bounds are not finite";
+                return false;
+            }
+
+            pure::ClusterRecord cr{};
+            cr.vertex_offset = desc.vertex_offset;
+            cr.triangle_offset = desc.triangle_offset;
+            cr.bounds_index = uint32_t(i);
+            cr.owner_group = uint32_t(i);
+            cr.refined_group = pure::kClusterGroupNoneFile;
+            cr.vertex_count = desc.vertex_count;
+            cr.triangle_count = desc.triangle_count;
+            cr.depth = 0;
+            cr.reserved8 = 0;
+            cr.flags = pure::kClusterFlagLeaf;
+            cr.reserved16 = 0;
+            cr.reserved32 = 0;
+            md.lod_clusters.push_back(cr);
+
+            pure::ClusterGroupRecord gr{};
+            gr.depth = 0;
+            gr.member_offset = uint32_t(i);
+            gr.member_count = 1;
+            gr.flags = pure::kClusterGroupFlagTerminal;
+            gr.center[0] = mb.center[0];
+            gr.center[1] = mb.center[1];
+            gr.center[2] = mb.center[2];
+            gr.radius = mb.radius;
+            gr.error = FLT_MAX; // terminal：无更粗替代，纯误差形式的剔除规则据此恒选中本层
+            gr.cluster_first = uint32_t(i);
+            gr.cluster_limit = 1;
+            gr.reserved32 = 0;
+            md.lod_groups.push_back(gr);
+
+            md.lod_members.push_back(uint32_t(i));
+            md.lod_leaf_ids.push_back(uint32_t(i));
+        }
+
+        return true;
+    }
+
+    std::string FormatBuildReport(uint32_t mesh_index, const ClusterLodStats& stats)
+    {
+        // 单行、可 grep；字段顺序与 ClusterLodStats 一致（contract 第 7 节）。
+        const char* note = "ok";
+        if (stats.levels < 2)
+            note = "leafonly"; // 误差预算过紧或网格过小：DAG 退化，LOD 实际不生效
+        else if (!stats.target_met)
+            note = "target_over"; // 最粗 cut 仍超过 lod_target_triangles
+        else if (stats.attr_skipped)
+            note = "attr_partial"; // 有属性未参与误差度量
+
+        char buf[512];
+        std::string ladder; // 逐层→更粗一次的累计误差阶梯，供 lod_error 标定
+        for (size_t d = 0; d < stats.depth_err.size(); ++d)
+        {
+            char e32[32];
+            std::snprintf(e32, sizeof(e32), "%s%.4g", d ? "/" : "", double(stats.depth_err[d]));
+            ladder += e32;
+        }
+        char thr[32];
+        if (stats.error_auto)
+            std::snprintf(thr, sizeof(thr), "auto");
+        else
+            std::snprintf(thr, sizeof(thr), "%.4g", double(stats.error_used));
+        std::snprintf(buf, sizeof(buf),
+            "[ClusterLOD] mesh#%u levels=%u clusters=%u leaf=%u groups=%u terminal=%u dropped=%u/%u dil=%u "
+            "tri_leaf=%u tri_lowest=%u tri_cut=%u ext=%.4g thr=%s derr=%s err_max=%.6g err_mean=%.6g "
+            "attr=%u/%u comp=%u target=%s note=%s",
+            mesh_index, stats.levels, stats.clusters, stats.leaf_clusters, stats.groups,
+            stats.terminal_groups, stats.dropped_groups, stats.dropped_clusters, stats.dilated_groups,
+            stats.tri_leaf, stats.tri_lowest, stats.tri_budget, stats.extent, thr,
+            ladder.empty() ? "-" : ladder.c_str(),
+            stats.error_max, stats.error_mean,
+            stats.attr_used, stats.attr_used + stats.attr_skipped, stats.attr_components,
+            stats.target_met ? "ok" : "miss", note);
+        return std::string(buf);
+    }
+
+    namespace
+    {
+        std::vector<std::string>& BuildReports()
+        {
+            // 转换是单线程顺序流程，无需加锁（与 CreateGeometry 里 g_dynamic_error 同一假设）。
+            static std::vector<std::string> reports;
+            return reports;
+        }
+    } // namespace
+
+    void AppendBuildReport(const std::string& line)
+    {
+        BuildReports().push_back(line);
+    }
+
+    const std::vector<std::string>& GetBuildReports()
+    {
+        return BuildReports();
+    }
+
+    void ClearBuildReports()
+    {
+        BuildReports().clear();
+    }
+
+} // namespace lod

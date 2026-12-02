@@ -206,6 +206,19 @@ set(EXPORT_FILES
 )
 SOURCE_GROUP("export" FILES ${EXPORT_FILES})
 
+set(LOD_FILES
+    pure/ClusterLod.h
+    lod/clusterlod.h
+    lod/ClusterLodImpl.cpp
+    lod/ClusterLodBuild.h
+    lod/ClusterLodBuild.cpp
+    lod/ClusterLodValidate.h
+    lod/ClusterLodValidate.cpp
+    lod/ClusterLodOracle.h
+    lod/ClusterLodOracle.cpp
+)
+SOURCE_GROUP("lod" FILES ${LOD_FILES})
+
 set(CORE_FILES
     ${MATH_FILES}
     ${COMMON_FILES}
@@ -214,6 +227,7 @@ set(CORE_FILES
     ${GLTF_FILES}
     ${GLTF_IMPORT_FILES}
     ${CONVERT_FILES}
+    ${LOD_FILES}
     TexConv.h
     TexConv.cpp
     include/GLTFConvertCore.h
@@ -276,6 +290,26 @@ target_link_libraries(GLTFConvert PRIVATE
     GLTFConvertCore
 )
 
+# ── Cluster DAG 手工用例单元测试（阶段 B 的 B8/B9，见 check/test_clusterlod.cpp）──
+# oracle 与 validator 只依赖 pure/*.h + STL，因此直接编译这两个 TU，
+# 不链接 GLTFConvertCore（避免为测试导出 lod:: 符号）。
+add_executable(GLTFConvertClusterLodTest EXCLUDE_FROM_ALL
+    check/test_clusterlod.cpp
+    lod/ClusterLodOracle.cpp
+    lod/ClusterLodValidate.cpp
+)
+target_compile_definitions(GLTFConvertClusterLodTest PRIVATE NOMINMAX)
+target_include_directories(GLTFConvertClusterLodTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(GLTFConvertClusterLodTest PRIVATE cxx_std_17)
+set_target_properties(GLTFConvertClusterLodTest PROPERTIES FOLDER "CM/Tools/Model")
+
+add_custom_target(GLTFConvertClusterLodCheck
+    COMMAND "$<TARGET_FILE:GLTFConvertClusterLodTest>"
+    DEPENDS GLTFConvertClusterLodTest
+    COMMENT "运行 Cluster DAG 手工用例单元测试（cut 语义 + §6 校验规则）"
+    VERBATIM)
+set_target_properties(GLTFConvertClusterLodCheck PROPERTIES FOLDER "CM/Tools/Model")
+
 # ── 变换链检查（节点局部变换 + Y-up→Z-up，见 check/verify_transform_chain.py）──
 # 脚本本身是独立的（只用 Python stdlib + 一个 GLTFConvert.exe），下面只是两种接入方式：
 #
@@ -327,11 +361,15 @@ if (MSVC)
         message(STATUS "Using static runtime on MSVC toolchain")
         set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     else()
-        set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL$<$<CONFIG:Debug>:Debug>")
+        # 必须与 vcpkg x64-windows 三元组（动态 CRT）一致，否则 fastgltf 分配的对象
+        # 会被本模块的静态 CRT 堆释放，触发 mismatched-free 断言（Debug 弹框、Release 静默损坏）。
+        set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
     endif()
 endif()
 

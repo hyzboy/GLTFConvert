@@ -1,7 +1,13 @@
 #include "GLTFConvertCore.h"
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef _DEBUG
+#include <crtdbg.h>
+#include <stdlib.h>
+#endif
 
 static void PrintUsage()
 {
@@ -16,26 +22,80 @@ static void PrintUsage()
               << "  --with-tangent              Compute and export vertex tangents\n"
               << "  --meshlet (default)         Generate Meshlets for GPU-driven rendering\n"
               << "  --no-meshlet                Disable generating Meshlets\n"
+              << "  --cluster-lod               Build hierarchical Cluster LOD DAG (requires --meshlet)\n"
+              << "  --no-cluster-lod            Disable Cluster LOD (default)\n"
+              << "  --lod-depth=N               Max group depth, 0 (default) = unlimited\n"
+              << "  --lod-reduction=R           Per-group simplify ratio, 0 < R < 0.8 (default 0.5)\n"
+              << "  --lod-error=E               Local-space absolute cut error; <= 0 (default) = auto (keep all LOD levels)\n"
+              << "  --lod-group-size=N          Clusters per LOD group, 1..1024 (default 32)\n"
+              << "  --lod-target-triangles=N    Target triangle count of the coarsest representation (0 = unset)\n"
+              << "  --lod-min-triangles=N       Min triangles per cluster, 0 = builder default\n"
+              << "  --lod-strict-target         Fail if the coarsest representation exceeds the target\n"
               << "  --config=<file.ini>         Specify GLTFConvert.ini configuration file path\n"
               << "  -h, --help                  Show this help message\n";
+}
+
+// 解析 "--name=value" 形式的数值选项。返回 false 表示该选项与 arg 不匹配；
+// 匹配但值非法时置 bad=true（区间校验交给核心，CLI 只做语法解析）。
+static bool MatchIntOption(const std::string &arg, const char *name, int &value, bool &bad)
+{
+    const std::string prefix = std::string(name) + "=";
+    if (arg.rfind(prefix, 0) != 0) return false;
+    std::istringstream is(arg.substr(prefix.size()));
+    long long parsed = 0;
+    is >> parsed;
+    if (is.fail() || !is.eof()) { bad = true; return true; }
+    value = static_cast<int>(parsed);
+    return true;
+}
+
+static bool MatchFloatOption(const std::string &arg, const char *name, float &value, bool &bad)
+{
+    const std::string prefix = std::string(name) + "=";
+    if (arg.rfind(prefix, 0) != 0) return false;
+    std::istringstream is(arg.substr(prefix.size()));
+    double parsed = 0.0;
+    is >> parsed;
+    if (is.fail() || !is.eof()) { bad = true; return true; }
+    value = static_cast<float>(parsed);
+    return true;
+}
+
+static int ReportBadOptionValue(const std::string &arg)
+{
+    std::cerr << "[Error] Invalid value for option: " << arg << "\n";
+    PrintUsage();
+    return 1;
 }
 
 static void OnProgress(float percentage, const char *stepName, void *user_data)
 {
     (void)user_data;
     int pct = static_cast<int>(percentage * 100.0f);
-    std::cout << "[Progress " << pct << "%] " << (stepName ? stepName : "") << "\n";
+    std::cout << "[Progress " << pct << "%] " << (stepName ? stepName : "") << std::endl;
 }
 
 int main(int argc, char *argv[])
 {
+#ifdef _DEBUG
+    // Debug 构建：让 assert / CRT 错误报告写到 stderr 并直接终止，而不是弹模态对话框。
+    // 否则批量转换（脚本、无人值守）会在对话框上永久阻塞且看不到任何输出。
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG);
+#endif
+
     bool texconvAvailable = false;
     char texconvPath[1024] = {0};
     GLTFConvert_GetTexConvInfo(&texconvAvailable, texconvPath, sizeof(texconvPath));
     if (texconvAvailable)
-        std::cout << "[Init] TexConv available: " << texconvPath << "\n";
+        std::cout << "[Init] TexConv available: " << texconvPath << std::endl;
     else
-        std::cout << "[Init] TexConv not found (continuing without textures conversion)\n";
+        std::cout << "[Init] TexConv not found (continuing without textures conversion)" << std::endl;
 
     if (argc < 2)
     {
@@ -71,6 +131,22 @@ int main(int argc, char *argv[])
         if (a == "--with-tangent") { options.export_tangent = true; continue; }
         if (a == "--meshlet" || a == "--enable-meshlet") { options.build_meshlets = true; continue; }
         if (a == "--no-meshlet" || a == "--disable-meshlet") { options.build_meshlets = false; continue; }
+        if (a == "--cluster-lod" || a == "--enable-cluster-lod") { options.cluster_lod = true; continue; }
+        if (a == "--no-cluster-lod" || a == "--disable-cluster-lod") { options.cluster_lod = false; continue; }
+        if (a == "--lod-strict-target") { options.lod_strict_target = true; continue; }
+        bool badValue = false;
+        if (MatchIntOption(a, "--lod-depth", options.lod_max_depth, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (MatchIntOption(a, "--lod-group-size", options.lod_group_size, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (MatchIntOption(a, "--lod-target-triangles", options.lod_target_triangles, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (MatchIntOption(a, "--lod-min-triangles", options.lod_min_triangles, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (MatchFloatOption(a, "--lod-reduction", options.lod_reduction, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (MatchFloatOption(a, "--lod-error", options.lod_error, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
         if (a.rfind("--config=", 0) == 0)
         {
             configFilePath = a.substr(9);

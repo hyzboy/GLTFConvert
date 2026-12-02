@@ -3,6 +3,7 @@
 #include <filesystem>
 #include "gltf/GLTFModel.h"
 #include "common/VertexCompression.h"
+#include "pure/ClusterLod.h"
 
 namespace gltf
 {
@@ -19,4 +20,8 @@ namespace gltf
 
     void SetBuildMeshlets(bool enable);
     bool GetBuildMeshlets();
+
+    // Cluster LOD (Meshlet 分层 DAG) 构建参数，默认关闭。
+    void SetClusterLodParams(const pure::ClusterLodParams &params);
+    const pure::ClusterLodParams &GetClusterLodParams();
 }//namespace gltf

@@ -11,6 +11,8 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QCheckBox>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QRadioButton>
@@ -164,6 +166,59 @@ void MainWindow::SetupUI()
 
     rightLayout->addWidget(paramsGroup);
 
+    // Cluster LOD 分组（默认关闭；关闭时输出与不启用 LOD 的 v2 文件逐字节等价）
+    auto *lodGroup = new QGroupBox(QStringLiteral("Cluster LOD (分层 Meshlet DAG)"), rightPanel);
+    auto *lodLayout = new QGridLayout(lodGroup);
+
+    m_chkClusterLod = new QCheckBox(QStringLiteral("构建 Cluster LOD (需启用 Meshlet)"), lodGroup);
+    lodLayout->addWidget(m_chkClusterLod, 0, 0, 1, 2);
+
+    lodLayout->addWidget(new QLabel(QStringLiteral("分层深度上限:"), lodGroup), 1, 0);
+    m_spinLodDepth = new QSpinBox(lodGroup);
+    m_spinLodDepth->setRange(0, 32);
+    m_spinLodDepth->setValue(0);
+    m_spinLodDepth->setSpecialValueText(QStringLiteral("不限"));
+    m_spinLodDepth->setToolTip(QStringLiteral("0 表示不限深度，由目标三角形数与误差阈值自然收敛"));
+    lodLayout->addWidget(m_spinLodDepth, 1, 1);
+
+    lodLayout->addWidget(new QLabel(QStringLiteral("逐层简化比例:"), lodGroup), 2, 0);
+    m_spinLodReduction = new QDoubleSpinBox(lodGroup);
+    m_spinLodReduction->setRange(0.05, 0.75);
+    m_spinLodReduction->setSingleStep(0.05);
+    m_spinLodReduction->setDecimals(2);
+    m_spinLodReduction->setValue(0.50);
+    m_spinLodReduction->setToolTip(QStringLiteral("每组保留的三角形比例，取值区间 (0,0.8)：>=0.8 时简化器把所有组判为「停滞」，无法生成更粗层级"));
+    lodLayout->addWidget(m_spinLodReduction, 2, 1);
+
+    lodLayout->addWidget(new QLabel(QStringLiteral("局部绝对误差:"), lodGroup), 3, 0);
+    m_spinLodError = new QDoubleSpinBox(lodGroup);
+    m_spinLodError->setRange(-1.0, 1000.0);
+    m_spinLodError->setSingleStep(0.01);
+    m_spinLodError->setDecimals(4);
+    m_spinLodError->setValue(-1.0);
+    m_spinLodError->setSpecialValueText(QStringLiteral("自动（离线不裁剪）"));
+    m_spinLodError->setToolTip(QStringLiteral("局部（模型）空间绝对误差阈值：cut 判定所用的组合误差上限，逐层累加后写入组误差；取最小值 (-1) 时离线不裁剪，保留全部层级"));
+    lodLayout->addWidget(m_spinLodError, 3, 1);
+
+    lodLayout->addWidget(new QLabel(QStringLiteral("每组 Cluster 数:"), lodGroup), 4, 0);
+    m_spinLodGroupSize = new QSpinBox(lodGroup);
+    m_spinLodGroupSize->setRange(1, 1024);
+    m_spinLodGroupSize->setValue(32);
+    lodLayout->addWidget(m_spinLodGroupSize, 4, 1);
+
+    lodLayout->addWidget(new QLabel(QStringLiteral("最粗层目标三角形数:"), lodGroup), 5, 0);
+    m_spinLodTargetTriangles = new QSpinBox(lodGroup);
+    m_spinLodTargetTriangles->setRange(0, 1000000);
+    m_spinLodTargetTriangles->setSingleStep(100);
+    m_spinLodTargetTriangles->setValue(0);
+    m_spinLodTargetTriangles->setSpecialValueText(QStringLiteral("不设置"));
+    lodLayout->addWidget(m_spinLodTargetTriangles, 5, 1);
+
+    m_chkLodStrictTarget = new QCheckBox(QStringLiteral("严格目标 (最粗层超出目标则转换失败)"), lodGroup);
+    lodLayout->addWidget(m_chkLodStrictTarget, 6, 0, 1, 2);
+
+    rightLayout->addWidget(lodGroup);
+
     // TexConv 状态卡片
     auto *texConvGroup = new QGroupBox(QStringLiteral("TexConv 纹理工具状态"), rightPanel);
     auto *texConvLayout = new QVBoxLayout(texConvGroup);
@@ -258,7 +313,16 @@ void MainWindow::SetupConnections()
             m_chkAllowU8Indices->setEnabled(true);
             m_comboNormalFormat->setEnabled(true);
         }
+        UpdateLodControlsEnabled();
     });
+
+    connect(m_chkMakeMeshlet, &QCheckBox::toggled, this, [this](bool) {
+        UpdateLodControlsEnabled();
+    });
+    connect(m_chkClusterLod, &QCheckBox::toggled, this, [this](bool) {
+        UpdateLodControlsEnabled();
+    });
+    UpdateLodControlsEnabled();
 
     connect(m_btnClearLog, &QPushButton::clicked, this, &MainWindow::OnClearLog);
     connect(m_btnStart, &QPushButton::clicked, this, &MainWindow::OnStartConvert);
@@ -469,8 +533,28 @@ void MainWindow::SetControlsEnabled(bool enabled)
     m_chkExportImages->setEnabled(enabled && !m_chkImagesOnly->isChecked());
     m_chkImagesOnly->setEnabled(enabled);
 
+    m_baseControlsEnabled = enabled;
+    UpdateLodControlsEnabled();
+
     m_btnStart->setEnabled(enabled);
     m_btnCancel->setEnabled(!enabled);
+}
+
+void MainWindow::UpdateLodControlsEnabled()
+{
+    // LOD 依赖 Meshlet 数据，且「仅转换纹理」模式下不生成网格，故一并禁用。
+    const bool available = m_baseControlsEnabled && !m_chkImagesOnly->isChecked() && m_chkMakeMeshlet->isChecked();
+    if (!available && m_chkClusterLod->isChecked())
+        m_chkClusterLod->setChecked(false);
+    m_chkClusterLod->setEnabled(available);
+
+    const bool on = available && m_chkClusterLod->isChecked();
+    m_spinLodDepth->setEnabled(on);
+    m_spinLodReduction->setEnabled(on);
+    m_spinLodError->setEnabled(on);
+    m_spinLodGroupSize->setEnabled(on);
+    m_spinLodTargetTriangles->setEnabled(on);
+    m_chkLodStrictTarget->setEnabled(on);
 }
 
 void MainWindow::AppendLog(int level, const QString &msg)
@@ -551,6 +635,14 @@ void MainWindow::OnStartConvert()
     options.make_meshlet = m_chkMakeMeshlet->isChecked();
     options.export_images = m_chkExportImages->isChecked();
     options.images_only = m_chkImagesOnly->isChecked();
+
+    options.cluster_lod = m_chkClusterLod->isChecked() && options.make_meshlet && !options.images_only;
+    options.lod_max_depth = m_spinLodDepth->value();
+    options.lod_reduction = static_cast<float>(m_spinLodReduction->value());
+    options.lod_error = static_cast<float>(m_spinLodError->value());
+    options.lod_group_size = m_spinLodGroupSize->value();
+    options.lod_target_triangles = m_spinLodTargetTriangles->value();
+    options.lod_strict_target = m_chkLodStrictTarget->isChecked();
 
     SetControlsEnabled(false);
     m_progressBar->setValue(0);

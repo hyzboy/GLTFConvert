@@ -21,6 +21,16 @@ struct UIConvertOptions
     bool export_images = true;
     bool images_only = false;
     QString custom_config_file;
+
+    // Cluster LOD（默认关闭）
+    bool cluster_lod = false;
+    int lod_max_depth = 0;              // 0 = 不限
+    float lod_reduction = 0.5f;         // (0,0.8)
+    float lod_error = -1.0f;            // 局部空间绝对 cut 误差；<=0 = 自动（离线不裁剪）
+    int lod_group_size = 32;            // 1..1024
+    int lod_target_triangles = 0;       // 0 = 不设置
+    int lod_min_triangles = 0;          // 0 = 构建器默认
+    bool lod_strict_target = false;
 };
 
 class ConvertWorker : public QObject
