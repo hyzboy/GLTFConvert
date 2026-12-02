@@ -518,6 +518,7 @@ def main():
         # R2 后续（§6.24）：边界链对拍必须真的跑过——开放边数 = 4*32，且至少覆盖到粗层组
         assert int(stats_lock["bopen"]) == 4 * 32, stats_lock["bopen"]
         assert int(stats_lock["bchain"]) >= 1, stats_lock["bchain"]
+        assert int(stats_lock["bmiss"]) == 0, stats_lock["bmiss"]
         # 闭合立方体没有开放边 ⇒ 锁数量为 0
         cube_v, cube_i = cube_mesh()
         cube_src = root / "cube.gltf"
@@ -532,6 +533,7 @@ def main():
         assert int(closed_stats["locked"]) == 0
         # 闭合网格没有开放边 ⇒ 无可对拍，bchain 必须为 0（对拍不空转，也不假绿）
         assert int(closed_stats["bopen"]) == 0 and int(closed_stats["bchain"]) == 0, closed_stats
+        assert int(closed_stats["bmiss"]) == 0, closed_stats
         print("lod_boundary_lock: passed open=%s closed=0 bchain=%s"
               % (stats_lock["locked"], stats_lock["bchain"]))
 

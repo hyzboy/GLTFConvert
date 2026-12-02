@@ -34,6 +34,8 @@ static void PrintUsage()
               << "  --lod-target-triangles=N    Target triangle count of the coarsest representation (0 = unset)\n"
               << "  --lod-min-triangles=N       Min triangles per cluster, 0 = builder default\n"
               << "  --lod-strict-target         Fail if the coarsest representation exceeds the target\n"
+              << "  --lod-boundary-check=MODE   error (default) = fail when a coarse level drops a locked\n"
+              << "                              boundary edge; warn = keep going and report bmiss=<n>\n"
               << "  --config=<file.ini>         Specify GLTFConvert.ini configuration file path\n"
               << "  -h, --help                  Show this help message\n";
 }
@@ -137,6 +139,15 @@ int main(int argc, char *argv[])
         if (a == "--cluster-lod" || a == "--enable-cluster-lod") { options.cluster_lod = true; continue; }
         if (a == "--no-cluster-lod" || a == "--disable-cluster-lod") { options.cluster_lod = false; continue; }
         if (a == "--lod-strict-target") { options.lod_strict_target = true; continue; }
+        if (a == "--lod-boundary-check=error") { options.lod_boundary_check_strict = true; continue; }
+        if (a == "--lod-boundary-check=warn") { options.lod_boundary_check_strict = false; continue; }
+        if (a.rfind("--lod-boundary-check=", 0) == 0)
+        {
+            std::cerr << "[Error] Invalid option: " << a
+                      << " (expected --lod-boundary-check=error|warn)\n";
+            PrintUsage();
+            return 1;
+        }
         bool badValue = false;
         if (a == "--lod-max-depth=auto")
         { options.lod_max_depth = pure::kLodDepthUnlimited; continue; }

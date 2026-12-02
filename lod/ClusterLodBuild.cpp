@@ -1139,8 +1139,7 @@ namespace lod
             BoundaryChainReport bc;
             std::string chain_error;
             if (!VerifyBoundaryChains(md, st.cluster_protected_edges, bc, chain_error))
-            {
-                if (st.chain_debug)
+            {                if (st.chain_debug)
                 {
                     // ULRE_CLOD_CHAIN_DEBUG=1：定位「端点是否还在」——决定是锁失效还是三角化变化。
                     const uint32_t g = bc.failed_group;
@@ -1220,13 +1219,26 @@ namespace lod
                     report_twins(bc.failed_edge_a, "a");
                     report_twins(bc.failed_edge_b, "b");
                     std::fflush(stderr);
-                    std::fflush(stderr);
                 }
-                Fail(st, chain_error.c_str());
-                error = st.message;
-                return false;
+
+                // 告警模式（--lod-boundary-check=warn）：把缺口计入报告后继续，
+                // 供「已知缺口未修好、但必须先出资产」的场景使用。默认仍是硬门禁。
+                if (st.params && !st.params->boundary_check_strict)
+                {
+                    stats.bchain_missing += bc.edges_missing;
+                    stats.bchain_groups = bc.groups_checked;
+                }
+                else
+                {
+                    Fail(st, chain_error.c_str());
+                    error = st.message;
+                    return false;
+                }
             }
-            stats.bchain_groups = bc.groups_checked;
+            else
+            {
+                stats.bchain_groups = bc.groups_checked;
+            }
         }
 
         stats.leaf_clusters = uint32_t(md.lod_leaf_ids.size());
@@ -1381,12 +1393,12 @@ namespace lod
             std::snprintf(thr, sizeof(thr), "%.4g", double(stats.error_used));
         std::snprintf(buf, sizeof(buf),
             "[ClusterLOD] mesh#%u levels=%u clusters=%u leaf=%u groups=%u terminal=%u dropped=%u/%u dil=%u locked=%u "
-            "bopen=%u bchain=%u "
+            "bopen=%u bchain=%u bmiss=%u "
             "tri_leaf=%u tri_lowest=%u tri_cut=%u ext=%.4g thr=%s derr=%s err_max=%.6g err_mean=%.6g "
             "attr=%u/%u comp=%u target=%s note=%s",
             mesh_index, stats.levels, stats.clusters, stats.leaf_clusters, stats.groups,
             stats.terminal_groups, stats.dropped_groups, stats.dropped_clusters, stats.dilated_groups,
-            stats.locked_vertices, stats.locked_edges, stats.bchain_groups,
+            stats.locked_vertices, stats.locked_edges, stats.bchain_groups, stats.bchain_missing,
             stats.tri_leaf, stats.tri_lowest, stats.tri_budget, stats.extent, thr,
             ladder.empty() ? "-" : ladder.c_str(),
             stats.error_max, stats.error_mean,

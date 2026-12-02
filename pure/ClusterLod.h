@@ -139,5 +139,9 @@ namespace pure
         int target_triangles = 0;      // 0 = 未设置
         int min_triangles = 0;         // 0 = 用构建器默认
         bool strict_target = false;
+
+        // 契约 §6.24 的边界链对拍失败时是否中止转换。默认 true（硬门禁）。
+        // false 只用于「已知缺口尚未修好、但必须先出资产」：报告会输出 bmiss=<n>。
+        bool boundary_check_strict = true;
     };
 } // namespace pure

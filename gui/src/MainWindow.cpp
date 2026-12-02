@@ -229,6 +229,12 @@ void MainWindow::SetupUI()
     m_chkLodStrictTarget = new QCheckBox(QStringLiteral("严格目标 (最粗层超出目标则转换失败)"), lodGroup);
     lodLayout->addWidget(m_chkLodStrictTarget, 8, 0, 1, 2);
 
+    m_chkLodBoundaryWarn = new QCheckBox(QStringLiteral("边界链缺口仅告警 (粗层可能带裂缝)"), lodGroup);
+    m_chkLodBoundaryWarn->setToolTip(QStringLiteral("等价于 CLI 的 --lod-boundary-check=warn："
+        "粗层丢失被锁边界边时只记录 bmiss=<n> 并继续，而不是让转换失败。"
+        "默认不勾选（硬门禁），仅在已知缺口未修好、又必须先出资产时使用。"));
+    lodLayout->addWidget(m_chkLodBoundaryWarn, 9, 0, 1, 2);
+
     rightLayout->addWidget(lodGroup);
 
     // TexConv 状态卡片
@@ -590,6 +596,7 @@ void MainWindow::UpdateLodControlsEnabled()
     m_spinLodGroupSize->setEnabled(on);
     m_spinLodTargetTriangles->setEnabled(on);
     m_chkLodStrictTarget->setEnabled(on);
+    m_chkLodBoundaryWarn->setEnabled(on);
 }
 
 void MainWindow::AppendLog(int level, const QString &msg)
@@ -690,6 +697,7 @@ void MainWindow::OnStartConvert()
     options.lod_group_size = m_spinLodGroupSize->value();
     options.lod_target_triangles = m_spinLodTargetTriangles->value();
     options.lod_strict_target = m_chkLodStrictTarget->isChecked();
+    options.lod_boundary_check_strict = !m_chkLodBoundaryWarn->isChecked();
 
     SetControlsEnabled(false);
     m_progressBar->setValue(0);

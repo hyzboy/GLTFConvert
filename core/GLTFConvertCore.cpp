@@ -79,6 +79,7 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->lod_target_triangles = 0;
     options->lod_min_triangles    = 0;
     options->lod_strict_target    = false;
+    options->lod_boundary_check_strict = true;
 }
 
 // Cluster LOD 参数集中校验：越界一律报错，不做静默夹紧。
@@ -245,6 +246,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     lodParams.target_triangles = options->lod_target_triangles;
     lodParams.min_triangles = options->lod_min_triangles;
     lodParams.strict_target = options->lod_strict_target;
+    lodParams.boundary_check_strict = options->lod_boundary_check_strict;
     gltf::SetClusterLodParams(lodParams);
 
     EmitProgress(options, 0.15f, "Parsing glTF");

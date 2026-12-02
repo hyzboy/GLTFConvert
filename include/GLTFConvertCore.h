@@ -63,6 +63,8 @@ typedef struct GLTFConvertOptions
     int lod_target_triangles;        // 最粗层完整表示的目标三角形数，0 = 未设置 (默认 0)
     int lod_min_triangles;           // 每 cluster 最小三角形数，0 = 用构建器默认 (默认 0)
     bool lod_strict_target;          // 最粗层超出 lod_target_triangles 时判定失败 (默认 false)
+    bool lod_boundary_check_strict;  // 边界链对拍（契约 §6.24）失败时是否中止转换 (默认 true)
+                                   // false = 只告警：报告出现 bmiss=<n>，转换继续（可能带裂缝）
 
     GLTFLogCallback      log_cb;     // 日志回调函数 (可选，为 NULL 时输出到标准控制台)
     GLTFProgressCallback progress_cb;// 进度回调函数 (可选，为 NULL 时忽略)
