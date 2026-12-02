@@ -440,4 +440,82 @@ namespace lod
 
         return true;
     }
+
+    // §6.24 边界链保持（design §0.4 第 6 条）。
+    // 判据与理由见 ClusterLodValidate.h 的注释：被锁源边在每层粗表示里都必须完整保留。
+    bool VerifyBoundaryChains(const pure::MeshletData& md,
+        const std::vector<std::vector<uint64_t>>& cluster_edges,
+        BoundaryChainReport& out, std::string& error)
+    {
+        const Reporter R{ error };
+
+        error.clear();
+        out = BoundaryChainReport{};
+
+        const uint32_t cluster_count = static_cast<uint32_t>(md.lod_clusters.size());
+        const uint32_t group_count = static_cast<uint32_t>(md.lod_groups.size());
+
+        if (cluster_edges.size() != md.lod_clusters.size())
+            return R.Fail(24, "边界边表长度与 cluster 数量不一致");
+
+        // R(g)：`refined_group == g` 的 cluster 就是 g 的粗表示（与 §6.10/§6.21 的口径一致）
+        std::vector<std::vector<uint32_t>> coarse(group_count);
+        for (uint32_t c = 0; c < cluster_count; ++c)
+        {
+            const int32_t r = md.lod_clusters[c].refined_group;
+            if (r >= 0 && uint32_t(r) < group_count)
+                coarse[size_t(r)].push_back(c);
+        }
+
+        std::vector<uint64_t> required;
+        for (uint32_t g = 0; g < group_count; ++g)
+        {
+            if (coarse[g].empty())
+                continue; // terminal：本组不产出粗表示，不存在「替代后链条是否完整」的问题
+
+            const pure::ClusterGroupRecord& gr = md.lod_groups[g];
+            if (size_t(gr.member_offset) + size_t(gr.member_count) > md.lod_members.size())
+                return R.FailAt(24, "group 成员区间越界", g);
+
+            required.clear();
+            for (uint32_t m = 0; m < gr.member_count; ++m)
+            {
+                const uint32_t c = md.lod_members[size_t(gr.member_offset) + m];
+                if (c >= cluster_count)
+                    return R.FailAt(24, "group 成员 cluster 越界", c);
+                required.insert(required.end(), cluster_edges[c].begin(), cluster_edges[c].end());
+            }
+            if (required.empty())
+                continue; // 闭合网格 / 本组区域内没有被锁边
+
+            std::sort(required.begin(), required.end());
+            required.erase(std::unique(required.begin(), required.end()), required.end());
+
+            ++out.groups_checked;
+            out.edges_required += static_cast<uint32_t>(required.size());
+
+            for (const uint64_t e : required)
+            {
+                bool found = false;
+                for (const uint32_t c : coarse[g])
+                {
+                    if (std::binary_search(cluster_edges[c].begin(), cluster_edges[c].end(), e))
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (found)
+                    continue;
+
+                ++out.edges_missing;
+                std::ostringstream os;
+                os << "边界链断裂：group #" << g << " 的粗表示缺少被锁源边 ("
+                   << (e >> 32) << "," << (e & 0xffffffffull) << ")";
+                return R.Fail(24, os.str());
+            }
+        }
+
+        return true;
+    }
 } // namespace lod

@@ -743,6 +743,84 @@ namespace
         CHECK(rep3.lowest_matches);
     }
 
+    // ── 用例 9：边界链保持（§6.24 / design §0.4 第 6 条）──
+    //
+    // 判据：非 terminal 组 g 的粗表示 R(g) 必须完整包含其成员 M(g) 里出现过的全部
+    // **被锁源边**。用源顶点身份比较，因此「相近但不相连」的薄片不会被误判为已接上。
+    void TestBoundaryChains()
+    {
+        g_case = "BoundaryChains";
+
+        // 三层链：g0（2 个叶 members）→ g1（1 个粗 cluster）→ g2（terminal）
+        // 注意 members 是各组**自己产出的** cluster，R(g) 是 `refined_group == g` 的 cluster。
+        const pure::MeshletData md = BuildDag({
+            GroupSpec{ 0, 0.5f, false, 2.f, 2.5f, { {10, -1, 0.f, 0.1f}, {10, -1, 4.f, 0.1f} } },
+            GroupSpec{ 1, 2.0f, false, 2.f, 3.0f, { {4, 0, 2.f, 2.1f} } },
+            GroupSpec{ 2, 0.f, true, 2.f, 3.5f, { {1, 1, 2.f, 3.1f} } },
+        });
+
+        auto e = [](uint32_t a, uint32_t b) { return (uint64_t(a) << 32) | b; };
+
+        // c0/c1 = g0 的叶 members，c2 = g1 的粗 cluster（R(g0)），c3 = g2 的粗 cluster（R(g1)）
+        const std::vector<uint64_t> chain = { e(0, 1), e(1, 2), e(2, 3), e(3, 4) };
+
+        // 正例：粗表示完整保留成员边链；terminal 组不参与对拍
+        std::vector<std::vector<uint64_t>> good(4);
+        good[0] = { e(0, 1), e(1, 2) };
+        good[1] = { e(1, 2), e(2, 3), e(3, 4) };
+        good[2] = chain;
+        good[3] = chain;
+        {
+            lod::BoundaryChainReport rep;
+            std::string err;
+            CHECK(lod::VerifyBoundaryChains(md, good, rep, err));
+            CHECK(err.empty());
+            CHECK_EQ(rep.groups_checked, 2u);   // g1 对 g0 的成员、g2 对 g1 的成员
+            CHECK_EQ(rep.edges_required, 8u);   // 4 + 4
+            CHECK_EQ(rep.edges_missing, 0u);
+        }
+
+        // 反例 1：粗层丢一条被锁源边 = 链上中间顶点被合并（T-junction）
+        {
+            std::vector<std::vector<uint64_t>> bad = good;
+            bad[2] = { e(0, 1), e(1, 2), e(3, 4) }; // 缺 e(2,3)
+            lod::BoundaryChainReport rep;
+            std::string err;
+            CHECK(!lod::VerifyBoundaryChains(md, bad, rep, err));
+            CHECK_HASRUL(err, "24");
+            CHECK_EQ(rep.edges_missing, 1u);
+        }
+
+        // 反例 2：不同属性/不同薄片的边不能冒充同一条源边（身份比较，不比坐标）
+        {
+            std::vector<std::vector<uint64_t>> bad = good;
+            bad[2] = chain;
+            bad[2][2] = e(2, 99); // 端点数不同 ⇒ 不是同一条源边
+            lod::BoundaryChainReport rep;
+            std::string err;
+            CHECK(!lod::VerifyBoundaryChains(md, bad, rep, err));
+            CHECK_HASRUL(err, "24");
+        }
+
+        // 反例 3：边表长度与 cluster 数量不一致（簿记错位必须显式失败，不能静默跳过）
+        {
+            std::vector<std::vector<uint64_t>> short_table(3);
+            lod::BoundaryChainReport rep;
+            std::string err;
+            CHECK(!lod::VerifyBoundaryChains(md, short_table, rep, err));
+            CHECK_HASRUL(err, "24");
+        }
+
+        // 闭合网格：没有任何被锁边 ⇒ 无可对拍，直接通过
+        {
+            std::vector<std::vector<uint64_t>> none(4);
+            lod::BoundaryChainReport rep;
+            std::string err;
+            CHECK(lod::VerifyBoundaryChains(md, none, rep, err));
+            CHECK_EQ(rep.groups_checked, 0u);
+        }
+    }
+
     // ── 用例 8：ABI 尺寸（写出/读取侧逐字段序列化依赖这些常量）──
     void TestAbiLayout()
     {
@@ -770,6 +848,7 @@ int main()
     TestValidatorNegatives();
     TestTriangleMultiset();
     TestSelfCheck();
+    TestBoundaryChains();
 
     std::printf("[ClusterLOD check] %d 项断言，失败 %d\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

@@ -35,6 +35,13 @@ namespace lod
             std::vector<unsigned char> local_triangles; // <= kMaxClusterTriangles * 3
             std::vector<uint8_t> over_depth;            // per group: 1 = 超过 depth_limit（构建后撤销）
 
+            // R2 后续（contract §6.24）：被锁源边集合 + 每个 cluster 里出现的被锁源边。
+            // 两者都用**位置同一性**键 `(min(ca,cb)<<32)|max(ca,cb)`（ca/cb 为 position remap
+            // 的规范顶点）——见下方 VerifyBoundaryChains 的说明。
+            std::vector<uint64_t> protected_edges;                  // 升序去重
+            std::vector<std::vector<uint64_t>> cluster_protected_edges;
+            std::vector<unsigned int> position_remap;               // 与 meshopt 的位置合并口径一致
+
             int depth_limit = 255;
             bool failed = false;
             std::string message;
@@ -230,6 +237,28 @@ namespace lod
             }
         }
 
+        // 位置同一性边键（contract §6.24）：
+        // 两个端点按 position remap 归到规范顶点后取 (min,max)；规范顶点相同 ⇒ 该边在简化里
+        // 会退化成自环（同位置的属性接缝双顶点合并），不构成边界链的一段，返回 false。
+        static bool MakePositionEdgeKey(const std::vector<unsigned int>& remap,
+                                        uint32_t a, uint32_t b, uint64_t& key)
+        {
+            if (a >= remap.size() || b >= remap.size())
+                return false;
+            uint32_t ca = remap[a];
+            uint32_t cb = remap[b];
+            if (ca == cb)
+                return false;
+            if (ca > cb)
+            {
+                const uint32_t t = ca;
+                ca = cb;
+                cb = t;
+            }
+            key = (uint64_t(ca) << 32) | cb;
+            return true;
+        }
+
         // clodBuild 输出回调：收到的是「更细」的一组成员，由我们分配该组 id。
         // 注意 clusters[i].indices 指向会被复用的缓冲区，必须立即拷成 local 形式。
         //
@@ -291,6 +320,31 @@ namespace lod
                 {
                     Fail(st, "cluster exceeds vertex/triangle caps");
                     return kDiscardedGroup;
+                }
+
+                // R2 后续（contract §6.24）：记录本 cluster 里出现的被锁源边。
+                // `cluster.indices` 直接引用原始顶点缓冲 ⇒ 这里比较的是**哪条源边还在**，
+                // 而不是比坐标，满足 design §0.4 第 6 条「不能只比较最终点坐标」。
+                if (!st.protected_edges.empty())
+                {
+                    std::vector<uint64_t> own;
+                    for (size_t k = 0; k + 2 < c.index_count; k += 3)
+                    {
+                        for (int e = 0; e < 3; ++e)
+                        {
+                            const uint32_t a = c.indices[k + size_t(e)];
+                            const uint32_t b = c.indices[k + size_t(e == 2 ? 0 : e + 1)];
+                            uint64_t key = 0;
+                            if (!MakePositionEdgeKey(st.position_remap, a, b, key))
+                                continue;
+                            if (!std::binary_search(st.protected_edges.begin(), st.protected_edges.end(), key))
+                                continue;
+                            own.push_back(key);
+                        }
+                    }
+                    std::sort(own.begin(), own.end());
+                    own.erase(std::unique(own.begin(), own.end()), own.end());
+                    st.cluster_protected_edges.push_back(std::move(own));
                 }
 
                 st.local_triangles.resize(c.index_count);
@@ -515,6 +569,9 @@ namespace lod
                 if (removed[c])
                     continue;
                 const uint32_t dst = new_cluster_id[c];
+                // 边界边表与 cluster 同序压紧（dst <= c，顺序保持 ⇒ 前移安全）
+                if (c < st.cluster_protected_edges.size())
+                    st.cluster_protected_edges[dst] = std::move(st.cluster_protected_edges[c]);
                 const pure::ClusterRecord& src = md.lod_clusters[c];
                 pure::ClusterRecord cr = src;
                 cr.owner_group = new_group_id[src.owner_group];
@@ -547,6 +604,9 @@ namespace lod
                 desc.triangle_offset = cr.triangle_offset;
                 out.descriptors.push_back(desc);
             }
+
+            if (!st.cluster_protected_edges.empty())
+                st.cluster_protected_edges.resize(next_cluster);
 
             // 组：重写成员区间与 cluster_first/limit，terminal/error 由 FinalizeGroups 重算
             for (size_t g = 0; g < group_count; ++g)
@@ -908,6 +968,13 @@ namespace lod
         // 端点一律锁死（Lock），clodBuild 每层都会把 vertex_lock OR 进 locks（clusterlod.h:442-443）。
         std::vector<unsigned char> vertex_lock;
         {
+            // 位置同一性映射：与 clodBuild 内部（锁传播/顶点合并）同一套口径。
+            // 位置完全相同的重复顶点（属性接缝）在简化里必然合并，因此边链对拍必须按
+            // 规范顶点（canonical）比较，否则「同位置双顶点之间那条退化边消失」会被误判为断裂。
+            st.position_remap.assign(vertex_count, 0u);
+            if (vertex_count > 0)
+                meshopt_generatePositionRemap(st.position_remap.data(), positions, vertex_count, sizeof(float) * 3);
+
             std::vector<uint32_t> edge_keys;
             edge_keys.reserve(size_t(triangle_count) * 3u);
             const size_t index_total = size_t(triangle_count) * 3u;
@@ -940,6 +1007,7 @@ namespace lod
             });
 
             vertex_lock.assign(vertex_count, 0u);
+            std::vector<uint64_t> protected_edges; // R2 后续：与 vertex_lock 同一判据（count != 2）
             size_t i = 0;
             while (i < order.size())
             {
@@ -959,12 +1027,22 @@ namespace lod
                 {
                     vertex_lock[a] |= meshopt_SimplifyVertex_Lock;
                     vertex_lock[b] |= meshopt_SimplifyVertex_Lock;
+
+                    uint64_t key = 0;
+                    if (MakePositionEdgeKey(st.position_remap, a, b, key))
+                        protected_edges.push_back(key);
                 }
                 i = j;
             }
             for (size_t v = 0; v < vertex_lock.size(); ++v)
                 if (vertex_lock[v])
                     ++stats.locked_vertices;
+
+            // 同一无向边可能出现多次（非流形）；对拍只需要集合
+            std::sort(protected_edges.begin(), protected_edges.end());
+            protected_edges.erase(std::unique(protected_edges.begin(), protected_edges.end()), protected_edges.end());
+            st.protected_edges.swap(protected_edges);
+            stats.locked_edges = uint32_t(st.protected_edges.size());
         }
         mesh.vertex_lock = vertex_lock.empty() ? nullptr : vertex_lock.data();
 
@@ -1011,6 +1089,21 @@ namespace lod
         {
             error = st.message;
             return false;
+        }
+
+        // R2 后续（contract §6.24）：边界链对拍。被锁源边在每层粗表示里都必须完整保留，
+        // 否则细层仍在、粗层跨过去 ⇒ T-junction / 裂缝。
+        if (!st.protected_edges.empty())
+        {
+            BoundaryChainReport bc;
+            std::string chain_error;
+            if (!VerifyBoundaryChains(md, st.cluster_protected_edges, bc, chain_error))
+            {
+                Fail(st, chain_error.c_str());
+                error = st.message;
+                return false;
+            }
+            stats.bchain_groups = bc.groups_checked;
         }
 
         stats.leaf_clusters = uint32_t(md.lod_leaf_ids.size());
@@ -1165,11 +1258,12 @@ namespace lod
             std::snprintf(thr, sizeof(thr), "%.4g", double(stats.error_used));
         std::snprintf(buf, sizeof(buf),
             "[ClusterLOD] mesh#%u levels=%u clusters=%u leaf=%u groups=%u terminal=%u dropped=%u/%u dil=%u locked=%u "
+            "bopen=%u bchain=%u "
             "tri_leaf=%u tri_lowest=%u tri_cut=%u ext=%.4g thr=%s derr=%s err_max=%.6g err_mean=%.6g "
             "attr=%u/%u comp=%u target=%s note=%s",
             mesh_index, stats.levels, stats.clusters, stats.leaf_clusters, stats.groups,
             stats.terminal_groups, stats.dropped_groups, stats.dropped_clusters, stats.dilated_groups,
-            stats.locked_vertices,
+            stats.locked_vertices, stats.locked_edges, stats.bchain_groups,
             stats.tri_leaf, stats.tri_lowest, stats.tri_budget, stats.extent, thr,
             ladder.empty() ? "-" : ladder.c_str(),
             stats.error_max, stats.error_mean,

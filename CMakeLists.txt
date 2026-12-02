@@ -367,6 +367,10 @@ if (MSVC)
     else()
         # 必须与 vcpkg x64-windows 三元组（动态 CRT）一致，否则 fastgltf 分配的对象
         # 会被本模块的静态 CRT 堆释放，触发 mismatched-free 断言（Debug 弹框、Release 静默损坏）。
+        # 症状（2026-12 实测）：`USE_STATIC_CRT=ON` 时任意 glTF 转换都在 "Loading model" 之后
+        # 弹 `Debug Assertion Failed! ... debug_heap.cpp(996) __acrt_first_block == header`
+        # （调用栈 `~Asset` → `~AssetInfo` → `~basic_string`），进程以 0x80000003 结束。
+        # 这条缓存项不在工程里声明，容易被 cmake-gui 误开 ⇒ 复现时先看它。
         set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
