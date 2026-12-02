@@ -360,6 +360,11 @@ endif()
 if (MSVC)
     if(USE_STATIC_CRT)
         message(STATUS "Using static runtime on MSVC toolchain")
+        message(WARNING
+            "USE_STATIC_CRT=ON：GLTFConvertCore 会链接静态 CRT，而 vcpkg 的 fastgltf 是按动态 CRT "
+            "构建的 ⇒ 内存由动态堆分配、静态堆释放。实测任意 glTF 都在 \"Loading model\" 之后弹 "
+            "`Debug Assertion Failed! debug_heap.cpp(996) __acrt_first_block == header` 并以 0x80000003 结束。"
+            "如需该工具链，请用 -DUSE_STATIC_CRT=OFF 重新配置。")
         set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

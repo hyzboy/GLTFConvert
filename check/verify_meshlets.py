@@ -219,14 +219,21 @@ def verify_cluster_dag(entries, vertex_count, expected):
             assert all(i < vcnt for i in tpool[t]), (cid, t)
 
     # 叶子精确覆盖源三角形
+    # R5：比较必须**保留绕序** —— (a,b,c)/(b,c,a)/(c,a,b) 三种循环旋转等价，取字典序最小者；
+    # 反向排列 (a,c,b) 不等价。此前用 sorted() 会把「删掉正向面 + 复制反向面」判成相同。
+    # 加载侧 `GeometryLoader.cpp::VerifyLeafContent` 用同一规则在发布前对拍（R4 后续）。
     if expected is not None:
+        def tri_key(a, b, c):
+            return min((a, b, c), (b, c, a), (c, a, b))
+
         got = []
         for cid in leaf_set:
             vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8, cflags, cr16, cr32 = clsts[cid]
             table = vpool[vo:vo + vcnt]
             for t in range(to, to + tcnt):
-                got.append(tuple(sorted(table[i] for i in tpool[t])))
-        src = [tuple(sorted(expected[i:i + 3])) for i in range(0, len(expected), 3)]
+                got.append(tri_key(*(table[i] for i in tpool[t])))
+        src = [tri_key(expected[i], expected[i + 1], expected[i + 2])
+               for i in range(0, len(expected), 3)]
         assert collections.Counter(got) == collections.Counter(src), (len(got), len(src))
 
     # 顶点/三角形池严格拼满（与加载器 §6.2 同一判据：无重叠、无空洞、无零长）
