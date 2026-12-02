@@ -587,6 +587,16 @@ namespace
             CHECK(!lod::ValidateClusterDag(md, tight, e2));
             CHECK_HASRUL(e2, "13");
         }
+        { // 6.13 容差只有一份：把半径压到「差半个 eps」必须失败
+          // （旧构建器用 `need > radius + eps` 当膨胀触发条件，等价于容忍差一个 eps，
+          //  大模型实测因此报 `超出 0.0312687 (dist=22.3705 r=67.6282, 组球 r=74.892, err=7.46117)`）
+            pure::MeshletData md = BuildDag(ChainGroups());
+            const float eps = 1e-4f * (std::sqrt(108.0f) + 1.0f); // 与自动容差同式
+            md.lod_groups[0].radius = 1.1f - eps * 1.5f;          // 需求 = 1.1 - eps，这里差 0.5 个 eps
+            std::string e3;
+            CHECK(!lod::ValidateClusterDag(md, lod::ClusterDagValidateOptions{}, e3));
+            CHECK_HASRUL(e3, "13");
+        }
         { // 6.14 terminal 组 error 必须恰为 FLT_MAX
             pure::MeshletData md = BuildDag(ChainGroups());
             md.lod_groups[2].error = 1e30f;

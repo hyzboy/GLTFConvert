@@ -757,12 +757,42 @@ namespace lod
                     const double dx = double(b.center[0]) - double(pr.center[0]);
                     const double dy = double(b.center[1]) - double(pr.center[1]);
                     const double dz = double(b.center[2]) - double(pr.center[2]);
-                    const double want = std::sqrt(dx * dx + dy * dy + dz * dz) + double(b.radius)
+                    // 校验判据（§6.13）：dist + r(cluster) <= r(group) + 2*err(group) + eps
+                    // ⇒ 组半径至少需要 need = dist + r - 2*err - eps。
+                    //
+                    // ⚠ 判据里**不能**再带一份 eps：旧实现写成 `need > radius + eps` 才膨胀、
+                    // 且置为 `need + eps`，等价于允许「差 eps 以内就不补」，而校验器用同一个 eps
+                    // ⇒ 恰好留下 0..eps 的负 slack。实测大模型报
+                    // `超出 0.0312687（dist=22.3705 r=67.6282，组球 r=74.892 err=7.46117）`：
+                    // need = 89.9987-14.92234-0.1531 = 74.9233 > 74.892，只因 74.9233 <= 74.892+eps
+                    // 被跳过。现在只要 need 超过现有半径就补到 need + eps，保证校验器 slack >= eps。
+                    const double need = std::sqrt(dx * dx + dy * dy + dz * dz) + double(b.radius)
                         - 2.0 * double(pr.error) - double(eps);
-                    if (want > double(pr.radius) + double(eps))
+                    if (need > double(pr.radius))
                     {
-                        pr.radius = float(want) + eps; // 再留一份容差，避免 float 舍入卡在边界
+                        pr.radius = float(need) + eps; // 留一份容差，避免 float 舍入卡在边界
                         ++stats.dilated_groups;
+                    }
+                }
+
+                // §6.13 自证：膨胀后必须对所有非叶 cluster 严格成立（不再依赖校验器代劳）。
+                for (const pure::ClusterRecord& cr : md.lod_clusters)
+                {
+                    if (cr.refined_group < 0 || size_t(cr.refined_group) >= md.lod_groups.size())
+                        continue;
+                    const pure::ClusterGroupRecord& pr = md.lod_groups[uint32_t(cr.refined_group)];
+                    if (pr.flags & pure::kClusterGroupFlagTerminal)
+                        continue;
+                    const pure::MeshletBounds& b = md.bounds[cr.bounds_index];
+                    const double dx = double(b.center[0]) - double(pr.center[0]);
+                    const double dy = double(b.center[1]) - double(pr.center[1]);
+                    const double dz = double(b.center[2]) - double(pr.center[2]);
+                    const double slack = double(pr.radius) + 2.0 * double(pr.error) + double(eps)
+                        - (std::sqrt(dx * dx + dy * dy + dz * dz) + double(b.radius));
+                    if (slack < 0.0)
+                    {
+                        Fail(st, "dilated group sphere still misses its produced cluster bounds");
+                        return;
                     }
                 }
             }
