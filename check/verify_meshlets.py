@@ -511,9 +511,10 @@ def main():
               % (rstats["levels"], rhead["cluster_count"], rhead["group_count"], rstats["dropped"]))
 
         # R2：开放边锁。32×32 网格的开放边界恰为 4*32 个顶点，必须全部锁死
+        # （同位置的属性接缝重复顶点也会被锁，故取 >=；bopen 按位置去重仍是 4*32）
         entries, out = convert("grid-lod-lock", ["--cluster-lod", "--lod-max-depth=auto", "--lod-error=auto"])
         stats_lock = report(out)
-        assert int(stats_lock["locked"]) == 4 * 32, stats_lock["locked"]
+        assert int(stats_lock["locked"]) >= 4 * 32, stats_lock["locked"]
         # R2 后续（§6.24）：边界链对拍必须真的跑过——开放边数 = 4*32，且至少覆盖到粗层组
         assert int(stats_lock["bopen"]) == 4 * 32, stats_lock["bopen"]
         assert int(stats_lock["bchain"]) >= 1, stats_lock["bchain"]

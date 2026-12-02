@@ -42,6 +42,12 @@ namespace lod
             std::vector<std::vector<uint64_t>> cluster_protected_edges;
             std::vector<unsigned int> position_remap;               // 与 meshopt 的位置合并口径一致
 
+            // 诊断（ULRE_CLOD_CHAIN_DEBUG=1）：失败组的两端点在成员/粗层里是否还存在。
+            bool chain_debug = false;
+            const unsigned char* vertex_lock = nullptr;
+            uint32_t vertex_lock_count = 0;
+            std::vector<std::vector<uint32_t>> cluster_vertices;
+
             int depth_limit = 255;
             bool failed = false;
             std::string message;
@@ -345,6 +351,19 @@ namespace lod
                     std::sort(own.begin(), own.end());
                     own.erase(std::unique(own.begin(), own.end()), own.end());
                     st.cluster_protected_edges.push_back(std::move(own));
+
+                    if (st.chain_debug)
+                    {
+                        std::vector<uint32_t> verts;
+                        for (size_t k = 0; k < c.index_count; ++k)
+                        {
+                            const uint32_t v = c.indices[k];
+                            verts.push_back((v < st.position_remap.size()) ? st.position_remap[v] : v);
+                        }
+                        std::sort(verts.begin(), verts.end());
+                        verts.erase(std::unique(verts.begin(), verts.end()), verts.end());
+                        st.cluster_vertices.push_back(std::move(verts));
+                    }
                 }
 
                 st.local_triangles.resize(c.index_count);
@@ -572,6 +591,8 @@ namespace lod
                 // 边界边表与 cluster 同序压紧（dst <= c，顺序保持 ⇒ 前移安全）
                 if (c < st.cluster_protected_edges.size())
                     st.cluster_protected_edges[dst] = std::move(st.cluster_protected_edges[c]);
+                if (c < st.cluster_vertices.size())
+                    st.cluster_vertices[dst] = std::move(st.cluster_vertices[c]);
                 const pure::ClusterRecord& src = md.lod_clusters[c];
                 pure::ClusterRecord cr = src;
                 cr.owner_group = new_group_id[src.owner_group];
@@ -607,6 +628,8 @@ namespace lod
 
             if (!st.cluster_protected_edges.empty())
                 st.cluster_protected_edges.resize(next_cluster);
+            if (!st.cluster_vertices.empty())
+                st.cluster_vertices.resize(next_cluster);
 
             // 组：重写成员区间与 cluster_first/limit，terminal/error 由 FinalizeGroups 重算
             for (size_t g = 0; g < group_count; ++g)
@@ -908,6 +931,7 @@ namespace lod
         st.depth_limit = depth_limit;
         st.local_vertices.reserve(pure::kMaxClusterVertices);
         st.local_triangles.reserve(pure::kMaxClusterTriangles * 3);
+        st.chain_debug = (std::getenv("ULRE_CLOD_CHAIN_DEBUG") != nullptr);
 
         clodConfig config = MakeConfig(clamped);
 
@@ -1034,6 +1058,21 @@ namespace lod
                 }
                 i = j;
             }
+
+            // meshoptimizer 的硬要求（meshoptimizer.h 对 simplifySloppy 的 vertex_lock 说明）：
+            // 「同一位置的所有顶点必须**一致**地置 1」。若只锁原始顶点而它的规范化顶点（position
+            // remap 的代表）没被锁，简化器会从这个代表顶点下刀，整个位置随之消失 ⇒ 边界边丢失
+            // （实测：带 UV 接缝的 160×160 网格在 group #3 丢掉 (237,25996)）。
+            // remap 把每个等价类映到同一代表，故「代表 ← 成员」+「成员 ← 代表」两遍即闭合等价类。
+            if (!st.position_remap.empty())
+            {
+                for (uint32_t v = 0; v < vertex_count; ++v)
+                    if (vertex_lock[v])
+                        vertex_lock[st.position_remap[v]] |= vertex_lock[v];
+                for (uint32_t v = 0; v < vertex_count; ++v)
+                    vertex_lock[v] |= vertex_lock[st.position_remap[v]];
+            }
+
             for (size_t v = 0; v < vertex_lock.size(); ++v)
                 if (vertex_lock[v])
                     ++stats.locked_vertices;
@@ -1045,6 +1084,8 @@ namespace lod
             stats.locked_edges = uint32_t(st.protected_edges.size());
         }
         mesh.vertex_lock = vertex_lock.empty() ? nullptr : vertex_lock.data();
+        st.vertex_lock = mesh.vertex_lock;
+        st.vertex_lock_count = vertex_count;
 
         mesh.attribute_count = stats.attr_components;
         // 保护所有属性分量的不连续（UV 接缝、法线八面体接缝、顶点色断口）。
@@ -1099,6 +1140,88 @@ namespace lod
             std::string chain_error;
             if (!VerifyBoundaryChains(md, st.cluster_protected_edges, bc, chain_error))
             {
+                if (st.chain_debug)
+                {
+                    // ULRE_CLOD_CHAIN_DEBUG=1：定位「端点是否还在」——决定是锁失效还是三角化变化。
+                    const uint32_t g = bc.failed_group;
+                    auto in_set = [](const std::vector<uint32_t>& set, uint32_t v)
+                    {
+                        return std::binary_search(set.begin(), set.end(), v) ? 1 : 0;
+                    };
+                    uint32_t member_clusters = 0, coarse_clusters = 0;
+                    uint32_t in_member_a = 0, in_member_b = 0, in_coarse_a = 0, in_coarse_b = 0;
+                    if (g < md.lod_groups.size())
+                    {
+                        const pure::ClusterGroupRecord& gr = md.lod_groups[g];
+                        member_clusters = gr.member_count;
+                        for (uint32_t m = 0; m < gr.member_count; ++m)
+                        {
+                            const uint32_t c = md.lod_members[size_t(gr.member_offset) + m];
+                            if (c >= st.cluster_vertices.size())
+                                continue;
+                            in_member_a |= in_set(st.cluster_vertices[c], bc.failed_edge_a);
+                            in_member_b |= in_set(st.cluster_vertices[c], bc.failed_edge_b);
+                        }
+                    }
+                    for (uint32_t c = 0; c < md.lod_clusters.size(); ++c)
+                    {
+                        if (md.lod_clusters[c].refined_group != int32_t(g))
+                            continue;
+                        ++coarse_clusters;
+                        if (c >= st.cluster_vertices.size())
+                            continue;
+                        in_coarse_a |= in_set(st.cluster_vertices[c], bc.failed_edge_a);
+                        in_coarse_b |= in_set(st.cluster_vertices[c], bc.failed_edge_b);
+                    }
+                    const uint32_t lock_a = (st.vertex_lock && bc.failed_edge_a < st.vertex_lock_count)
+                        ? uint32_t(st.vertex_lock[bc.failed_edge_a]) : 0u;
+                    const uint32_t lock_b = (st.vertex_lock && bc.failed_edge_b < st.vertex_lock_count)
+                        ? uint32_t(st.vertex_lock[bc.failed_edge_b]) : 0u;
+                    std::fprintf(stderr,
+                        "[ChainDebug] group=%u members=%u coarse=%u edge=(%u,%u) locks=(%u,%u) "
+                        "in_members=(%u,%u) in_coarse=(%u,%u)\n",
+                        g, member_clusters, coarse_clusters,
+                        bc.failed_edge_a, bc.failed_edge_b, lock_a, lock_b,
+                        in_member_a, in_member_b, in_coarse_a, in_coarse_b);
+
+                    // 同位置孪生顶点：若粗层用孪生 id 而不是报告里的那个，说明是「按位置等价性
+                    // 未归并」造成的假红，而不是真的丢边。
+                    auto report_twins = [&](uint32_t v, const char* tag)
+                    {
+                        if (!st.positions || v >= vertex_count)
+                            return;
+                        uint32_t twins = 0, twins_in_coarse = 0;
+                        for (uint32_t u = 0; u < vertex_count; ++u)
+                        {
+                            if (u == v)
+                                continue;
+                            if (std::memcmp(st.positions + size_t(u) * 3, st.positions + size_t(v) * 3,
+                                            sizeof(float) * 3) != 0)
+                                continue;
+                            ++twins;
+                            for (uint32_t c = 0; c < md.lod_clusters.size(); ++c)
+                            {
+                                if (md.lod_clusters[c].refined_group != int32_t(g)
+                                    || c >= st.cluster_vertices.size())
+                                    continue;
+                                if (in_set(st.cluster_vertices[c], u))
+                                {
+                                    ++twins_in_coarse;
+                                    break;
+                                }
+                            }
+                        }
+                        std::fprintf(stderr,
+                            "[ChainDebug]   %s=%u pos=(%.4f,%.4f,%.4f) twins=%u twins_in_coarse=%u\n",
+                            tag, v,
+                            double(st.positions[size_t(v) * 3]), double(st.positions[size_t(v) * 3 + 1]),
+                            double(st.positions[size_t(v) * 3 + 2]), twins, twins_in_coarse);
+                    };
+                    report_twins(bc.failed_edge_a, "a");
+                    report_twins(bc.failed_edge_b, "b");
+                    std::fflush(stderr);
+                    std::fflush(stderr);
+                }
                 Fail(st, chain_error.c_str());
                 error = st.message;
                 return false;

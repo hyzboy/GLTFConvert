@@ -39,6 +39,11 @@ namespace lod
         uint32_t groups_checked = 0;  // 参与对拍的非 terminal group 数
         uint32_t edges_required = 0;  // 各组成员边链并集的边数（逐组计，同一条边可被多组计入）
         uint32_t edges_missing  = 0;  // 粗表示里缺失的被锁源边总数
+
+        // 首个失败点的定位信息（供诊断输出）
+        uint32_t failed_group   = 0xFFFFFFFFu;
+        uint32_t failed_edge_a  = 0;  // 规范顶点对（a < b）
+        uint32_t failed_edge_b  = 0;
     };
 
     // §6.24 边界链保持（design §0.4 第 6 条）。

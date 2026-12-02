@@ -509,6 +509,9 @@ namespace lod
                     continue;
 
                 ++out.edges_missing;
+                out.failed_group = g;
+                out.failed_edge_a = uint32_t(e >> 32);
+                out.failed_edge_b = uint32_t(e & 0xffffffffull);
                 std::ostringstream os;
                 os << "边界链断裂：group #" << g << " 的粗表示缺少被锁源边 ("
                    << (e >> 32) << "," << (e & 0xffffffffull) << ")";
