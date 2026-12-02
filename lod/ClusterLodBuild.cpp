@@ -33,7 +33,7 @@ namespace lod
 
             std::vector<unsigned int> local_vertices;   // <= kMaxClusterVertices
             std::vector<unsigned char> local_triangles; // <= kMaxClusterTriangles * 3
-            std::vector<unsigned char> referenced;      // per kept group: 是否被更粗 cluster 引用
+            std::vector<uint8_t> over_depth;            // per group: 1 = 超过 depth_limit（构建后撤销）
 
             int depth_limit = 255;
             bool failed = false;
@@ -232,10 +232,14 @@ namespace lod
 
         // clodBuild 输出回调：收到的是「更细」的一组成员，由我们分配该组 id。
         // 注意 clusters[i].indices 指向会被复用的缓冲区，必须立即拷成 local 形式。
+        //
+        // R1：回调不再做任何「按组丢弃」。vendor 会把返回值写进后续 cluster 的 refined，
+        // 因此返回丢弃哨兵会把粗 cluster 变成假叶（refined<0），使 DAG 同时含细层与假粗层 ——
+        // 既可能缺面也可能重复。这里恒返回合法组 id，超预算/超深度的组在构建后
+        // 由 PruneByReplacementClosure 按 M(g)/R(g) 关系整体撤销（见 design §0.3）。
         static int ClusterOutputCallback(void* context, clodGroup group, const clodCluster* clusters, size_t cluster_count)
         {
             BuildState& st = *static_cast<BuildState*>(context);
-            const pure::ClusterLodParams& params = *st.params;
             pure::MeshletData& md = *st.md;
 
             if (st.failed || cluster_count == 0)
@@ -245,46 +249,14 @@ namespace lod
                 return kDiscardedGroup;
             }
 
-            bool drop = false;
-
-            // 深度上限（含 uint8 depth 的可表示范围）
-            if (group.depth > st.depth_limit)
-                drop = true;
-
-            // 误差上限（方向关键）：group.simplified.error 描述「本组将简化出的更粗 cluster」的误差，
-            // 所以超预算时要丢弃的是更粗那一层，而不是本组——本组 cluster 的自身误差取自其生产者组 refined
-            // （-1 = 原始几何，误差 0）。旧写法用 group.simplified.error 判本组，会把 fine 层连同源几何一起删掉。
-            if (!drop && params.error > 0.f)
+            // vendor 没有深度开关，深度上限只能在这里拦；但仍必须注册该组，
+            // 否则其粗 cluster 会带着丢弃哨兵进入 DAG（同上）。
+            // depth_limit = 允许的最大 group.depth：深度达到上限的组不再产生更粗输出
+            // （否则会多出 depth_limit+1 层的组），因此判据是 ">= limit" 而不是 "> limit"。
+            const bool over_depth = group.depth >= st.depth_limit;
+            if (over_depth && int(group.depth) > 254)
             {
-                for (size_t i = 0; i < cluster_count; ++i)
-                {
-                    const int r = clusters[i].refined;
-                    if (r >= 0 && size_t(r) < md.lod_groups.size() && md.lod_groups[size_t(r)].error > params.error)
-                    {
-                        drop = true;
-                        break;
-                    }
-                }
-            }
-
-            // 单调闭包：成员引用的更细组若已被丢弃，本组必须一并丢弃
-            if (!drop)
-            {
-                for (size_t i = 0; i < cluster_count; ++i)
-                {
-                    const int r = clusters[i].refined;
-                    if (r == kDiscardedGroup || (r >= 0 && (size_t(r) >= st.referenced.size())))
-                    {
-                        drop = true;
-                        break;
-                    }
-                }
-            }
-
-            if (drop)
-            {
-                ++st.stats->dropped_groups;
-                st.stats->dropped_clusters += uint32_t(cluster_count);
+                Fail(st, "group depth exceeds the uint8 depth field");
                 return kDiscardedGroup;
             }
 
@@ -386,20 +358,17 @@ namespace lod
                 md.triangles.insert(md.triangles.end(), st.local_triangles.begin(), st.local_triangles.begin() + c.index_count);
                 md.lod_members.push_back(first + uint32_t(i));
 
-                if (c.refined >= 0)
-                {
-                    if (size_t(c.refined) >= st.referenced.size())
-                        st.referenced.resize(size_t(c.refined) + 1, 0);
-                    st.referenced[size_t(c.refined)] = 1;
-                }
-
                 ++st.stats->clusters;
                 st.stats->tri_leaf += (c.refined < 0) ? uint32_t(triangle_count) : 0u;
             }
 
-            if (group_id >= st.referenced.size())
-                st.referenced.resize(group_id + 1, 0);
             md.lod_groups.push_back(gr);
+            if (over_depth)
+            {
+                if (st.over_depth.size() <= size_t(group_id))
+                    st.over_depth.resize(size_t(group_id) + 1, 0u);
+                st.over_depth[size_t(group_id)] = 1u;
+            }
 
             if (group.depth >= int(st.stats->levels))
                 st.stats->levels = uint32_t(group.depth) + 1;
@@ -407,15 +376,244 @@ namespace lod
             return int(group_id);
         }
 
+        // R1.2：按 M(g)/R(g) 的完整替代关系做闭包裁剪。
+        //
+        // 规则（design §0.3）：
+        //   1) 超预算或超深度的组 g 不能作为粗表示 ⇒ 撤销 R(g)（它产出的全部粗 cluster）；
+        //   2) 撤销 cluster c 后，c 的 owner 组 o 的成员集不再完整 ⇒ o 同样不能作为
+        //      「完整简化输出」的来源，撤销 R(o)；
+        //   3) 工作队列传播到稳定；原始叶永不被删除；
+        //   4) 只剩成员为空的组才删除；随后按原顺序压紧 ID 并重写全部引用。
+        //
+        // 不做这一步的后果：运行时可能用「只保留了一部分粗输出」的组去替代细层，
+        // 于是该区域既没有细层也没有完整粗层 —— 静默缺面（review 反例：投影覆盖 9216 → 8330）。
+        static void PruneByReplacementClosure(BuildState& st)
+        {
+            pure::MeshletData& md = *st.md;
+            ClusterLodStats& stats = *st.stats;
+            const size_t group_count = md.lod_groups.size();
+            const size_t cluster_count = md.lod_clusters.size();
+            if (group_count == 0 || cluster_count == 0)
+                return;
+
+            const float budget = st.params->error;
+            const bool budget_active = budget > 0.f && budget < FLT_MAX;
+
+            // R(g)：组 g 简化出的全部粗 cluster
+            std::vector<uint32_t> out_first(group_count + 1u, 0u);
+            for (size_t c = 0; c < cluster_count; ++c)
+            {
+                const int32_t r = md.lod_clusters[c].refined_group;
+                if (r >= 0 && size_t(r) < group_count)
+                    ++out_first[size_t(r) + 1u];
+            }
+            for (size_t g = 0; g < group_count; ++g)
+                out_first[g + 1u] += out_first[g];
+            std::vector<uint32_t> out_list(out_first[group_count], 0u);
+            {
+                std::vector<uint32_t> cursor(out_first.begin(), out_first.end() - 1);
+                for (size_t c = 0; c < cluster_count; ++c)
+                {
+                    const int32_t r = md.lod_clusters[c].refined_group;
+                    if (r >= 0 && size_t(r) < group_count)
+                        out_list[cursor[size_t(r)]++] = uint32_t(c);
+                }
+            }
+
+            // 初始撤销集合：无法作为合法粗表示的组
+            std::vector<uint8_t> revoked(group_count, 0u);
+            std::vector<uint32_t> queue;
+            for (size_t g = 0; g < group_count; ++g)
+            {
+                const bool over_depth = (g < st.over_depth.size() && st.over_depth[g] != 0u);
+                const float e = md.lod_groups[g].error;
+                const bool over_budget = budget_active && !(e >= 0.f && e <= budget);
+                // R(g) 为空的组（vendor 停止/停滞）本来就是 terminal，撤销它没有副作用
+                if ((over_depth || over_budget) && out_first[g + 1u] > out_first[g])
+                {
+                    revoked[g] = 1u;
+                    ++stats.dropped_groups;
+                    queue.push_back(uint32_t(g));
+                }
+            }
+
+            std::vector<uint8_t> removed(cluster_count, 0u);
+            while (!queue.empty())
+            {
+                const uint32_t g = queue.back();
+                queue.pop_back();
+                for (uint32_t q = out_first[g]; q < out_first[g + 1u]; ++q)
+                {
+                    const uint32_t c = out_list[q];
+                    if (removed[c])
+                        continue;
+                    removed[c] = 1u;
+                    const uint32_t o = md.lod_clusters[c].owner_group;
+                    if (o < group_count && !revoked[o])
+                    {
+                        revoked[o] = 1u;
+                        ++stats.dropped_groups;
+                        queue.push_back(o);
+                    }
+                }
+            }
+
+            size_t removed_clusters = 0;
+            for (size_t c = 0; c < cluster_count; ++c)
+                if (removed[c])
+                    ++removed_clusters;
+            if (removed_clusters == 0)
+                return; // 无需压紧
+
+            stats.dropped_clusters += uint32_t(removed_clusters);
+
+            // R1.1 的完整替代不变量：一个组的粗输出要么全部保留，要么全部撤销。
+            // 部分是审查反例的根因（R(g) 只留下 2/5，g 仍被引用 ⇒ 运行时用不完整粗层替代细层 ⇒ 缺面）。
+            for (size_t g = 0; g < group_count; ++g)
+            {
+                const uint32_t total = out_first[g + 1u] - out_first[g];
+                if (total == 0)
+                    continue;
+                uint32_t gone = 0;
+                for (uint32_t q = out_first[g]; q < out_first[g + 1u]; ++q)
+                    gone += removed[out_list[q]] ? 1u : 0u;
+                if (gone != 0u && gone != total)
+                {
+                    Fail(st, "prune left a group with a partial coarse replacement");
+                    return;
+                }
+            }
+
+            // 组存活：至少有一个成员未被删除
+            std::vector<uint8_t> keep_group(group_count, 0u);
+            for (size_t c = 0; c < cluster_count; ++c)
+                if (!removed[c])
+                    keep_group[md.lod_clusters[c].owner_group] = 1u;
+
+            // 压紧：保留原顺序（组按创建顺序、组内按成员顺序），因此每组的 cluster 区间仍连续
+            std::vector<uint32_t> new_cluster_id(cluster_count, UINT32_MAX);
+            uint32_t next_cluster = 0;
+            for (size_t c = 0; c < cluster_count; ++c)
+                if (!removed[c])
+                    new_cluster_id[c] = next_cluster++;
+
+            std::vector<uint32_t> new_group_id(group_count, UINT32_MAX);
+            uint32_t next_group = 0;
+            for (size_t g = 0; g < group_count; ++g)
+                if (keep_group[g])
+                    new_group_id[g] = next_group++;
+
+            pure::MeshletData out;
+            out.lod_clusters.resize(next_cluster);
+            out.bounds.resize(next_cluster);
+            out.lod_groups.resize(next_group);
+            out.vertices.clear();
+            out.triangles.clear();
+
+            for (size_t c = 0; c < cluster_count; ++c)
+            {
+                if (removed[c])
+                    continue;
+                const uint32_t dst = new_cluster_id[c];
+                const pure::ClusterRecord& src = md.lod_clusters[c];
+                pure::ClusterRecord cr = src;
+                cr.owner_group = new_group_id[src.owner_group];
+                if (src.refined_group >= 0)
+                {
+                    const uint32_t rg = uint32_t(src.refined_group);
+                    if (rg >= group_count || new_group_id[rg] == UINT32_MAX)
+                    {
+                        Fail(st, "prune left a cluster pointing at a removed group");
+                        return;
+                    }
+                    cr.refined_group = int32_t(new_group_id[rg]);
+                }
+                // 顶点/三角形池同步压紧：被撤销 cluster 的数据不能留在池里，
+                // 否则 §6.2「池被 cluster 恰好拼满」不再成立。
+                cr.vertex_offset = uint32_t(out.vertices.size());
+                out.vertices.insert(out.vertices.end(),
+                    md.vertices.begin() + src.vertex_offset,
+                    md.vertices.begin() + src.vertex_offset + src.vertex_count);
+                cr.triangle_offset = uint32_t(out.triangles.size() / 3);
+                out.triangles.insert(out.triangles.end(),
+                    md.triangles.begin() + size_t(src.triangle_offset) * 3,
+                    md.triangles.begin() + size_t(src.triangle_offset + src.triangle_count) * 3);
+                cr.bounds_index = dst; // bounds 与 cluster 平行重建
+                out.lod_clusters[dst] = cr;
+                out.bounds[dst] = md.bounds[src.bounds_index];
+
+                pure::MeshletDescriptor desc = md.descriptors[c];
+                desc.vertex_offset = cr.vertex_offset;
+                desc.triangle_offset = cr.triangle_offset;
+                out.descriptors.push_back(desc);
+            }
+
+            // 组：重写成员区间与 cluster_first/limit，terminal/error 由 FinalizeGroups 重算
+            for (size_t g = 0; g < group_count; ++g)
+            {
+                if (!keep_group[g])
+                    continue;
+                const pure::ClusterGroupRecord& src = md.lod_groups[g];
+                pure::ClusterGroupRecord gr = src;
+                gr.member_offset = uint32_t(out.lod_members.size());
+                gr.member_count = 0;
+                gr.cluster_first = UINT32_MAX;
+                gr.cluster_limit = 0;
+                for (size_t k = 0; k < src.member_count; ++k)
+                {
+                    const uint32_t c = md.lod_members[src.member_offset + k];
+                    if (removed[c])
+                        continue;
+                    const uint32_t nc = new_cluster_id[c];
+                    out.lod_members.push_back(nc);
+                    ++gr.member_count;
+                    if (gr.cluster_first == UINT32_MAX)
+                        gr.cluster_first = nc;
+                    ++gr.cluster_limit;
+                }
+                if (gr.member_count == 0)
+                {
+                    Fail(st, "prune produced an empty group");
+                    return;
+                }
+                out.lod_groups[new_group_id[g]] = gr;
+            }
+
+            out.lod_leaf_ids.clear();
+            for (uint32_t c = 0; c < next_cluster; ++c)
+                if (out.lod_clusters[c].refined_group < 0)
+                    out.lod_leaf_ids.push_back(c);
+
+            md = std::move(out);
+
+            // 报告：层级数按保留的组重算
+            uint32_t levels = 0;
+            for (const pure::ClusterGroupRecord& gr : md.lod_groups)
+                levels = std::max(levels, uint32_t(gr.depth) + 1u);
+            stats.levels = levels;
+            stats.groups = uint32_t(md.lod_groups.size());
+            stats.clusters = uint32_t(md.lod_clusters.size());
+        }
+
         // terminal ⟺ 没有任何已存储 cluster 引用该组。
         static void FinalizeGroups(BuildState& st, ClusterLodStats& stats)
         {
             pure::MeshletData& md = *st.md;
 
+            // 引用关系从最终 cluster 集合现算，不再依赖构建期的增量记录
+            // （裁剪会删除 cluster，增量记录会立刻过期）
+            std::vector<uint8_t> referenced(md.lod_groups.size(), 0u);
+            for (const pure::ClusterRecord& cr : md.lod_clusters)
+            {
+                const int32_t r = cr.refined_group;
+                if (r >= 0 && size_t(r) < referenced.size())
+                    referenced[size_t(r)] = 1u;
+            }
+
             for (size_t g = 0; g < md.lod_groups.size(); ++g)
             {
                 pure::ClusterGroupRecord& gr = md.lod_groups[g];
-                const bool terminal = (g >= st.referenced.size() || st.referenced[g] == 0);
+                const bool terminal = (referenced[g] == 0u);
                 if (terminal)
                 {
                     gr.flags |= pure::kClusterGroupFlagTerminal;
@@ -729,6 +927,16 @@ namespace lod
         }
 
         stats.groups = uint32_t(md.lod_groups.size());
+
+        // R1.2：构建期不做裁剪；在这里按 M(g)/R(g) 关系整体撤销超预算/超深度的组，
+        // 保证文件里的每个非 terminal 组都持有**完整**的粗表示。
+        PruneByReplacementClosure(st);
+        if (st.failed)
+        {
+            error = st.message;
+            return false;
+        }
+
         FinalizeGroups(st, stats);
         if (st.failed)
         {

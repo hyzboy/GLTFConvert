@@ -231,13 +231,12 @@ def verify_cluster_dag(entries, vertex_count, expected):
     return h
 
 
-def grid_mesh(n):
+def grid_mesh(n, height=lambda x, y: 0.35 * math.sin(x * 0.7) * math.cos(y * 0.9)):
     """带起伏的平面网格：简化误差可控，足以生成多层 Cluster DAG。"""
     verts = []
     for y in range(n + 1):
         for x in range(n + 1):
-            verts.append((float(x), float(y),
-                          0.35 * math.sin(x * 0.7) * math.cos(y * 0.9)))
+            verts.append((float(x), float(y), height(x, y)))
 
     def at(x, y):
         return y * (n + 1) + x
@@ -379,6 +378,38 @@ def main():
                              capture_output=True, text=True, errors="replace", timeout=60, env=env)
         assert run.returncode != 0 and "lod_error must be" in run.stderr, run.stderr
         print("lod_error_zero: rejected")
+
+        # 深度上限：超过上限的层必须被整体撤销（R1 闭包），不得出现「假叶」
+        entries, out = convert("grid-lod-depth1", ["--cluster-lod", "--lod-max-depth=1", "--lod-error=auto"])
+        head1 = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        stats1 = report(out)
+        assert head1["max_depth"] <= 1, head1
+        assert head1["cluster_count"] > head1["leaf_count"], head1
+        assert stats1["dropped"] != "0/0", stats1
+        print("lod_depthcap: passed levels=%s max_depth=%s dropped=%s"
+              % (stats1["levels"], head1["max_depth"], stats1["dropped"]))
+
+        # R1 反例：一侧近乎平坦、另一侧起伏的 96×96 网格（review §0.3 的原始参数）。
+        # 修复前该配置会让某个生产组的粗输出只保留一部分（2/5），运行时用不完整粗层替代细层 ⇒ 缺面；
+        # 现在构建期保证「要么全保留、要么全撤销」，转换必须成功且通过全部结构校验。
+        ridge_verts, ridge_idx = grid_mesh(
+            96, lambda x, y: (0.02 if x < 48 else 1.0) * math.sin(0.71 * x) * math.cos(0.91 * y))
+        ridge_src = root / "ridge.gltf"
+        write_gltf(ridge_src, ridge_verts, ridge_idx, 5123, 4)
+        out = root / "ridge-lod"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=0.00546071865",
+                              "--lod-group-size=8", str(ridge_src), str(out)],
+                             capture_output=True, text=True, errors="replace", timeout=240, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        rgeoms = list(out.rglob("*.geometry"))
+        assert len(rgeoms) == 1, rgeoms
+        rentries = pack_entries(rgeoms[0])
+        rhead = verify_cluster_dag(rentries, len(ridge_verts), ridge_idx)
+        assert rhead["cluster_count"] >= rhead["leaf_count"], rhead
+        rstats = report(run.stdout + run.stderr)
+        print("lod_replacement_closure: passed levels=%s clusters=%s groups=%s dropped=%s"
+              % (rstats["levels"], rhead["cluster_count"], rhead["group_count"], rstats["dropped"]))
 
         # 参数越界必须整体失败
         run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
