@@ -38,6 +38,24 @@ namespace lod
             return (g.flags & pure::kClusterGroupFlagTerminal) != 0u;
         }
 
+        // §6.15 三角形比较键：绕序必须参与比较。
+        // 只把 (a,b,c)、(b,c,a)、(c,a,b) 三种「循环旋转」视为同一三角形，
+        // 不把反向排列 (a,c,b) 折进来；否则删掉一个正向面再复制它的反向面会被判为"不重不漏"。
+        using TriangleKey = std::array<uint32_t, 3>;
+
+        inline TriangleKey MakeTriangleKey(uint32_t a, uint32_t b, uint32_t c)
+        {
+            const TriangleKey r0{ a, b, c };
+            const TriangleKey r1{ b, c, a };
+            const TriangleKey r2{ c, a, b };
+            const TriangleKey* best = &r0;
+            if (r1 < *best)
+                best = &r1;
+            if (r2 < *best)
+                best = &r2;
+            return *best;
+        }
+
         inline bool Leaf(const pure::ClusterRecord& c)
         {
             return c.refined_group == pure::kClusterGroupNoneFile;
@@ -366,11 +384,8 @@ namespace lod
                 const uint8_t* tri = md.triangles.data() + size_t(c.triangle_offset) * 3;
                 for (uint32_t t = 0; t < c.triangle_count; ++t)
                 {
-                    std::array<uint32_t, 3> t3 = {
-                        map[tri[t * 3 + 0]], map[tri[t * 3 + 1]], map[tri[t * 3 + 2]]
-                    };
-                    std::sort(t3.begin(), t3.end());
-                    got.push_back(t3);
+                    got.push_back(MakeTriangleKey(
+                        map[tri[t * 3 + 0]], map[tri[t * 3 + 1]], map[tri[t * 3 + 2]]));
                 }
             }
             if (got.size() != opt.source_triangle_count)
@@ -383,16 +398,13 @@ namespace lod
             want.reserve(opt.source_triangle_count);
             for (uint32_t t = 0; t < opt.source_triangle_count; ++t)
             {
-                std::array<uint32_t, 3> t3 = {
-                    opt.source_indices[t * 3 + 0], opt.source_indices[t * 3 + 1], opt.source_indices[t * 3 + 2]
-                };
-                std::sort(t3.begin(), t3.end());
-                want.push_back(t3);
+                want.push_back(MakeTriangleKey(
+                    opt.source_indices[t * 3 + 0], opt.source_indices[t * 3 + 1], opt.source_indices[t * 3 + 2]));
             }
             std::sort(got.begin(), got.end());
             std::sort(want.begin(), want.end());
             if (got != want)
-                return R.Fail(15, "叶子 cluster 集合与源三角形不重不漏地相等失败");
+                return R.Fail(15, "叶子 cluster 集合与源三角形不重不漏地相等失败（比较保留绕序：循环旋转等价，反向不等价）");
         }
 
         // 6.17/6.19 选择规则封闭性与离线裁剪一致性

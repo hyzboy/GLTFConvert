@@ -611,6 +611,76 @@ namespace
         }
     }
 
+    // ── 用例 6b：§6.15 三角形多重集必须保留绕序（R5）──
+    // 只做循环旋转等价，反向三角形不等价；重复三角形按出现次数匹配。
+    void TestTriangleMultiset()
+    {
+        g_case = "TriangleMultiset";
+
+        // 单叶组、单 cluster、4 个顶点；triangles 由各子用例改写
+        auto MakeLeaf = [](std::vector<uint8_t> tris) {
+            GroupSpec g;
+            g.depth = 0;
+            g.terminal = true;
+            g.clusters = { { uint32_t(tris.size() / 3), -1, 0.f, 1.f } };
+            pure::MeshletData md = BuildDag({ g });
+            md.triangles = std::move(tris);
+            return md;
+        };
+
+        lod::ClusterDagValidateOptions opt;
+        opt.geometry_vertex_count = 4;
+        std::string err;
+
+        { // 循环旋转等价：(1,2,0) 与源 (0,1,2) 是同一走向
+            const uint32_t src[3] = { 0, 1, 2 };
+            opt.source_indices = src;
+            opt.source_triangle_count = 1;
+            pure::MeshletData md = MakeLeaf({ 1, 2, 0 });
+            err.clear();
+            CHECK_TRUE(ValidateOk(md, err, opt));
+            if (!err.empty())
+                FailMsg(err.c_str(), __FILE__, __LINE__);
+        }
+        { // 反向不等价：(0,2,1) 必须被拒绝（旧实现三索引排序后会误判为相同）
+            const uint32_t src[3] = { 0, 1, 2 };
+            opt.source_indices = src;
+            opt.source_triangle_count = 1;
+            pure::MeshletData md = MakeLeaf({ 0, 2, 1 });
+            err.clear();
+            CHECK(!ValidateOk(md, err, opt));
+            CHECK_HASRUL(err, "15");
+        }
+        { // 重复三角形按次数匹配：源两个 (0,1,2)，叶一个正一个循环旋转 ⇒ 合法
+            const uint32_t src[6] = { 0, 1, 2, 0, 1, 2 };
+            opt.source_indices = src;
+            opt.source_triangle_count = 2;
+            pure::MeshletData md = MakeLeaf({ 0, 1, 2, 1, 2, 0 });
+            err.clear();
+            CHECK_TRUE(ValidateOk(md, err, opt));
+            if (!err.empty())
+                FailMsg(err.c_str(), __FILE__, __LINE__);
+        }
+        { // 同数量但"删一面 + 复制另一面"必须失败：源 {(0,1,2),(0,1,3)}，叶 {(0,1,2),(0,1,2)}
+            const uint32_t src[6] = { 0, 1, 2, 0, 1, 3 };
+            opt.source_indices = src;
+            opt.source_triangle_count = 2;
+            pure::MeshletData md = MakeLeaf({ 0, 1, 2, 0, 1, 2 });
+            err.clear();
+            CHECK(!ValidateOk(md, err, opt));
+            CHECK_HASRUL(err, "15");
+        }
+        { // 数量本来就不同：叶少一个面必须失败
+            const uint32_t src[6] = { 0, 1, 2, 0, 1, 2 };
+            opt.source_indices = src;
+            opt.source_triangle_count = 2;
+            pure::MeshletData md = MakeLeaf({ 0, 1, 2 });
+            err.clear();
+            CHECK(!ValidateOk(md, err, opt));
+            CHECK_HASRUL(err, "15");
+        }
+    }
+
     // ── 用例 7：构建后自检入口（§6.19 对拍 + 报告字段）──
     void TestSelfCheck()
     {
@@ -678,6 +748,7 @@ int main()
     TestCamera();
     TestParentAmbiguity();
     TestValidatorNegatives();
+    TestTriangleMultiset();
     TestSelfCheck();
 
     std::printf("[ClusterLOD check] %d 项断言，失败 %d\n", g_checks, g_failed);
