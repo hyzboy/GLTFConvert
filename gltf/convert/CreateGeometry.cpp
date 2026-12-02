@@ -301,6 +301,15 @@ namespace gltf
                             return fail(StoreDynamicError(lod_error));
 
                         lod::AppendBuildReport(lod::FormatBuildReport(static_cast<uint32_t>(u), stats));
+                        if (stats.degenerate_triangles)
+                        {
+                            // 退化三角形（任两角点同位置）不参与加锁与 §6.24 对拍，但它们仍被导出。
+                            // 只会浪费索引、渲染不出面，属于资产问题，提示一次即可。
+                            // 前缀刻意写成 [ClusterLOD.warn]，不与报告行（含 "[ClusterLOD]"）混淆。
+                            lod::AppendBuildReport("[ClusterLOD.warn] mesh#" + std::to_string(u) +
+                                " degenerate_triangles=" + std::to_string(stats.degenerate_triangles) +
+                                "（任两角点同位置：已排除在边界加锁与链对拍之外，建议在 DCC 侧清理）");
+                        }
                         if (!stats.oracle.empty())
                             lod::AppendBuildReport(stats.oracle);   // cut oracle 自检行（独立口径）
                         pg.meshlets = std::move(md);
