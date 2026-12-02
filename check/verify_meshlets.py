@@ -226,6 +226,16 @@ def verify_cluster_dag(entries, vertex_count, expected):
         src = [tuple(sorted(expected[i:i + 3])) for i in range(0, len(expected), 3)]
         assert collections.Counter(got) == collections.Counter(src), (len(got), len(src))
 
+    # 顶点/三角形池严格拼满（与加载器 §6.2 同一判据：无重叠、无空洞、无零长）
+    for spans, total, what in (
+            (sorted((c[0], c[5]) for c in clsts), h["vertex_total"], "vertices"),
+            (sorted((c[1], c[6]) for c in clsts), h["triangle_total"], "triangles")):
+        cursor = 0
+        for off, cnt in spans:
+            assert cnt > 0 and off == cursor, (what, off, cursor, cnt)
+            cursor += cnt
+        assert cursor == total, (what, cursor, total)
+
     # 至少一个 cluster 达到 max_depth
     assert max(grps[g][0] for g in range(len(grps))) == h["max_depth"]
     return h
