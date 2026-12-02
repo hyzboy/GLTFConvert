@@ -289,7 +289,9 @@ namespace
         lod::ClusterLodCut broken;
         CHECK(!lod::SelectCut(md, nf, broken, err));
         CHECK(!broken.valid);
-        CHECK_EQ(broken.duplicate_leaves, 2ull);
+        // R1.3：这个缺陷现在由「合法替代 vs 选择规则」的不一致报出（不再用球心猜父数重复）
+        CHECK_EQ(broken.duplicate_leaves, 0ull);
+        CHECK_EQ(broken.substitute_mismatches, 1ull);   // 顶层 cluster 入选，但合法替代里没有它
         CHECK_EQ(broken.hole_leaves, 0ull);
         CHECK(!broken.first_violation.empty());
         CHECK_EQ(broken.tri_selected, 21ull); // c0+c1+c3 = 10+10+1；c2 因 NF(g1)=0 落选
@@ -313,14 +315,15 @@ namespace
         CHECK_TRUE(lod::SelectCut(md, ok, c2, err));
         ExpectCut(c2, {3}, 1, 20, 1);
 
-        // 全 false 会让顶层组失选 ⇒ 空洞（flat cut 规则下无人接管 leaf）
+        // 全 false 会把终止组替换成空集 ⇒ 空洞；且选择规则与替代不一致
         std::vector<uint8_t> allf = { 0, 0, 0 };
         err.clear();
         lod::ClusterLodCut c3;
         CHECK(!lod::SelectCut(md, allf, c3, err));
         CHECK(!c3.valid);
-        CHECK_EQ(c3.hole_leaves, 2ull);
+        CHECK(c3.hole_leaves >= 1ull);                  // 终止组无更粗输出却被要求替代
         CHECK_EQ(c3.duplicate_leaves, 0ull);
+        CHECK(c3.substitute_mismatches >= 1ull);
         ExpectSelection(c3, {}, 0);
     }
 
@@ -348,8 +351,8 @@ namespace
             lod::ClusterLodCut cut;
             CHECK_TRUE(lod::CutAtThreshold(md, T, cut, err));
             ExpectCut(cut, {0, 1, 2}, 15, 15, 15); // 无层级：上限=下限=全选
-            CHECK_EQ(cut.ambiguous_parents, 0ull);
-            CHECK_EQ(cut.parentless, 0ull);
+            CHECK_EQ(cut.substitute_mismatches, 0ull);
+            CHECK_EQ(cut.double_removals + cut.double_additions, 0ull);
         }
     }
 
@@ -404,38 +407,41 @@ namespace
         CHECK_TRUE(lod::ComputeNeedsFinerCamera(md, cam, bad.needs_finer, err));
     }
 
-    // ── 用例 5：父归属歧义 / 缺失时的诊断计数（不判错，但要非零可见）──
-    void TestParentAmbiguity()
+    // ── 用例 5：合法替代与逐 cluster 选择规则必须给出同一个集合（R1.3）──
+    void TestSubstitutionConsistency()
     {
-        g_case = "ParentAmbiguity";
-        // g1 里放两个都能罩住 g0 叶心的粗 cluster ⇒ ambiguous_parents > 0
-        std::vector<GroupSpec> gs = {
-            GroupSpec{ 0, 0.5f, false, 1.5f, 5.0f, { {10, -1, 0.f, 0.1f}, {10, -1, 4.f, 0.1f} } },
-            GroupSpec{ 1, 2.0f, false, 1.5f, 5.0f, { {4, 0, 0.2f, 4.5f}, {2, 0, 3.5f, 3.8f} } },
-            GroupSpec{ 2, 0.f, true, 2.f, 6.0f, { {1, 1, 2.f, 6.0f} } },
-        };
-        pure::MeshletData md = BuildDag(gs);
+        g_case = "SubstitutionConsistency";
+        pure::MeshletData md = BuildDag(ChainGroups());
         std::string err;
-        ExpectValid(md, "父歧义 DAG");
 
+        // 非法输入之一：所有组都"不需要更细" ⇒ 替代会把整条链一路推翻到最粗，
+        // 而逐 cluster 选择规则一个都不选。两者不是同一个集合，必须报不一致。
+        std::vector<uint8_t> none(md.lod_groups.size(), 0u);
+        lod::ClusterLodCut bad;
+        CHECK(!lod::SelectCut(md, none, bad, err));
+        CHECK(!bad.valid);
+        CHECK(bad.substitute_mismatches > 0ull);
+        CHECK_TRUE(!bad.first_violation.empty());
+
+        // 全部置真：保持叶表示，替代与选择规则一致
+        std::vector<uint8_t> all(md.lod_groups.size(), 1u);
         lod::ClusterLodCut cut;
-        CHECK_TRUE(lod::CutAtThreshold(md, 0.5f, cut, err));
-        CHECK_TRUE(cut.valid);                        // 歧义不改变「恰好一次」结论
-        CHECK(cut.ambiguous_parents > 0ull);
-        CHECK_EQ(cut.parentless, 0ull);
-        ExpectCut(cut, {2, 3}, 6, 20, 1);
+        CHECK_TRUE(lod::SelectCut(md, all, cut, err));
+        CHECK_TRUE(cut.valid);
+        CHECK_EQ(cut.substitute_mismatches, 0ull);
+        CHECK_EQ(cut.double_removals + cut.double_additions, 0ull);
+        CHECK_EQ(cut.tri_selected, cut.tri_leaf);
 
-        // 粗 cluster 的球罩不住任何叶心 ⇒ parentless 计数（fallback 仍保证覆盖判定成立）
-        std::vector<GroupSpec> loose = {
-            GroupSpec{ 0, 0.5f, false, 2.f, 3.0f, { {10, -1, 0.f, 0.1f}, {10, -1, 4.f, 0.1f} } },
-            GroupSpec{ 1, 2.0f, false, 2.f, 3.0f, { {4, 0, 50.f, 0.05f} } },
-            GroupSpec{ 2, 0.f, true, 2.f, 3.0f, { {1, 1, 2.f, 3.0f} } },
-        };
-        pure::MeshletData md2 = BuildDag(loose);
-        lod::ClusterLodCut cut2;
-        CHECK_TRUE(lod::CutAtThreshold(md2, 0.5f, cut2, err));
-        CHECK(cut2.parentless > 0ull);
-        CHECK(cut2.valid);                            // 退化路径仍给出良构 cut
+        // 不一致：细组保持细表示时，中间组无法整体替代，
+        // 但选择规则仍会选中顶层 cluster（它的生产组"不需要更细"）⇒ 集合不同
+        std::vector<uint8_t> gap(md.lod_groups.size(), 0u);
+        gap[0] = 1u;
+        gap[md.lod_groups.size() - 1] = 1u;
+        lod::ClusterLodCut gap_cut;
+        const bool gap_ok = lod::SelectCut(md, gap, gap_cut, err);
+        CHECK(!gap_ok);
+        CHECK(gap_cut.substitute_mismatches >= 1ull);
+        CHECK_TRUE(!gap_cut.first_violation.empty());
     }
 
     // ── 用例 6：§6 校验规则的阴性样本（逐条命中规则号）──
@@ -746,7 +752,7 @@ int main()
     TestNonMonotoneClosure();
     TestLeafOnly();
     TestCamera();
-    TestParentAmbiguity();
+    TestSubstitutionConsistency();
     TestValidatorNegatives();
     TestTriangleMultiset();
     TestSelfCheck();

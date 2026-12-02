@@ -50,8 +50,9 @@ namespace lod
         uint64_t hole_leaves = 0;          // 无任何选中项覆盖的叶子数
         uint64_t duplicate_leaves = 0;     // 被 2 个以上选中项覆盖的叶子数
         uint64_t closure_flips = 0;        // MonotoneClosure 置真的组数（诊断用）
-        uint64_t ambiguous_parents = 0;    // 包围球命中多个候选父的 cluster 数
-        uint64_t parentless = 0;           // 包围球无法定位任何候选父的 cluster 数（退化为任一父）
+        uint64_t double_removals = 0;      // 同一成员被两次替代移除（重复表示）
+        uint64_t double_additions = 0;     // 同一粗 cluster 被两次加入活动集（重复表示）
+        uint64_t substitute_mismatches = 0;// 合法替代活动集与逐 cluster 选择规则不一致的 cluster 数
         std::string first_violation;       // 首个违规的可读描述（空 = 无违规）
     };
 

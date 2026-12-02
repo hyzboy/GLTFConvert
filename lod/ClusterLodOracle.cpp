@@ -19,7 +19,6 @@ namespace lod
             const pure::ClusterGroupRecord* groups = nullptr;
             const uint32_t* members = nullptr;
             uint32_t member_total = 0;
-            const pure::MeshletBounds* bounds = nullptr;   // 可空：仅用于恢复父归属
         };
 
         bool BindDag(const pure::MeshletData& md, DagRef& d, std::string& error)
@@ -30,7 +29,6 @@ namespace lod
             d.clusters = md.lod_clusters.data();
             d.groups = md.lod_groups.data();
             d.members = md.lod_members.data();
-            d.bounds = md.bounds.empty() ? nullptr : md.bounds.data();
 
             if (d.cluster_count == 0 || d.group_count == 0)
             {
@@ -123,113 +121,111 @@ namespace lod
             }
         }
 
-        void CountCoverage(const DagRef& d, const Consumers& cs, const std::vector<uint8_t>& selected,
+        // 合法替代（R1.3）：从完整叶集合出发，按深度由细到粗做原子替代，
+        // 不再用包围球猜 cluster 的父。球体只用于可见性与误差投影。
+        // order 由粗到细，因此反向遍历即「细 → 粗」。
+        void VerifySubstitution(const DagRef& d, const Consumers& cs,
+            const std::vector<uint8_t>& needs_finer, const std::vector<uint8_t>& selected,
             const std::vector<uint32_t>& order, ClusterLodCut& cut)
         {
-            // 精确到 cluster 的覆盖计数：cov(c) = (selected(c) ? 1 : 0) + cov(parent(c))，
-            // 即「从 c 到根这条链上被选中的 cluster 个数」。合法切面要求每个 leaf 恰好为 1：
-            // 0 = 空洞（没人细化到它），≥2 = 重复（同时选中了它和它的某个祖先）。
-            // 文件里没有 parent 字段（每个 cluster 只有一个更粗的父母），用
-            // 「refined(x)==owner(c) 且 x 的包围球包含 c 的球心」恢复；
-            // order 由粗到细，处理 c 时其父母一定已算好。
-            std::vector<uint64_t> cov(d.cluster_count, 0u);
-            uint64_t multi = 0u;
-            uint64_t none = 0u;
-            for (uint32_t gi = 0; gi < order.size(); ++gi)
+            std::vector<uint8_t> active(d.cluster_count, 0u);
+            for (uint32_t x = 0; x < d.cluster_count; ++x)
+                if (IsLeaf(d.clusters[x]))
+                    active[x] = 1u;
+
+            auto dup_violation = [&cut](const char* what, uint32_t group, uint32_t cluster)
             {
-                const uint32_t g = order[gi];
-                const pure::ClusterGroupRecord& gg = d.groups[g];
-                if (IsTerminal(gg))
+                if (cut.first_violation.empty())
                 {
-                    // 顶层：无父母，选中即覆盖一次
-                    for (uint32_t k = 0; k < gg.member_count; ++k)
+                    std::ostringstream os;
+                    os << what << "：group " << group << " / cluster " << cluster;
+                    cut.first_violation = os.str();
+                }
+            };
+
+            for (size_t oi = order.size(); oi-- > 0;)
+            {
+                const uint32_t g = order[oi];
+                const pure::ClusterGroupRecord& gg = d.groups[g];
+                const bool fine = needs_finer[g] != 0u;
+
+                // 本组是否整体处于活动表示（全部成员都还在）
+                bool all_active = true;
+                for (uint32_t k = 0; k < gg.member_count; ++k)
+                {
+                    if (!active[d.members[gg.member_offset + k]])
                     {
-                        const uint32_t c = d.members[gg.member_offset + k];
-                        cov[c] = selected[c] ? 1u : 0u;
+                        all_active = false;
+                        break;
+                    }
+                }
+                if (fine)
+                    continue;
+
+                // R(g) 为空 = 该组没有更粗替代；把它替换成空集就是整块区域消失（空洞）
+                if (cs.offsets[g + 1] == cs.offsets[g])
+                {
+                    cut.hole_leaves += gg.member_count;
+                    if (cut.first_violation.empty())
+                    {
+                        std::ostringstream os;
+                        os << "空洞：group " << g << " 无更粗输出却被要求替代其 "
+                           << gg.member_count << " 个成员";
+                        cut.first_violation = os.str();
                     }
                     continue;
                 }
+                if (!all_active)
+                    continue;
+
+                // 原子替代：移除 M(g)，加入 R(g)
                 for (uint32_t k = 0; k < gg.member_count; ++k)
+                    active[d.members[gg.member_offset + k]] = 0u;
+                for (uint32_t q = cs.offsets[g]; q < cs.offsets[g + 1]; ++q)
                 {
-                    const uint32_t c = d.members[gg.member_offset + k];
-                    uint64_t best = 0u;
-                    int hits = 0;
-                    double best_dist = 0.0;
-                    for (uint32_t q = cs.offsets[g]; q < cs.offsets[g + 1]; ++q)
+                    const uint32_t x = cs.list[q];
+                    if (active[x])
                     {
-                        const uint32_t x = cs.list[q];
-                        double contain = -1.0;
-                        if (d.bounds != nullptr)
-                        {
-                            const pure::MeshletBounds& bx = d.bounds[d.clusters[x].bounds_index];
-                            const pure::MeshletBounds& bc = d.bounds[d.clusters[c].bounds_index];
-                            const double dx = double(bc.center[0]) - bx.center[0];
-                            const double dy = double(bc.center[1]) - bx.center[1];
-                            const double dz = double(bc.center[2]) - bx.center[2];
-                            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                            const double tol = double(bx.radius) + 1e-3 * (double(bx.radius) + 1.0);
-                            if (dist > tol)
-                                continue;
-                            contain = dist;
-                        }
-                        ++hits;
-                        if (hits == 1 || contain < best_dist)
-                        {
-                            best_dist = contain;
-                            best = cov[x];
-                        }
-                        else if (cov[x] > best)
-                        {
-                            best = cov[x];   // 父归属不确定时取偏大值，宁可报重复不误报空洞
-                        }
+                        ++cut.double_additions;
+                        dup_violation("重复替代（粗 cluster 已活动）", g, x);
                     }
-                    if (hits == 0)
-                    {
-                        // 无包围球或无父可判：退化为「任一父」，计入歧义但不直接判错
-                        ++none;
-                        for (uint32_t q = cs.offsets[g]; q < cs.offsets[g + 1]; ++q)
-                            best = std::max<uint64_t>(best, cov[cs.list[q]]);
-                    }
-                    else if (hits > 1)
-                    {
-                        ++multi;
-                    }
-                    cov[c] = (selected[c] ? 1u : 0u) + best;
+                    active[x] = 1u;
                 }
             }
 
-            cut.ambiguous_parents = multi;
-            cut.parentless = none;
+            // 最终活动集必须与逐 cluster 选择规则完全是同一个集合（稳定 ID 比较）
+            uint64_t mismatches = 0u;
+            uint32_t first_mismatch = UINT32_MAX;
+            for (uint32_t x = 0; x < d.cluster_count; ++x)
+            {
+                if ((active[x] != 0u) != (selected[x] != 0u))
+                {
+                    if (mismatches == 0u)
+                        first_mismatch = x;
+                    ++mismatches;
+                }
+            }
+            cut.substitute_mismatches = mismatches;
+            if (mismatches != 0u && cut.first_violation.empty())
+            {
+                std::ostringstream os;
+                os << "选择规则与合法替代不一致：有 " << mismatches
+                   << " 个 cluster 状态不同（首个 cluster " << first_mismatch << "）";
+                cut.first_violation = os.str();
+            }
+
             for (uint32_t li = 0; li < d.cluster_count; ++li)
             {
                 const pure::ClusterRecord& c = d.clusters[li];
                 if (!IsLeaf(c))
                     continue;
                 ++cut.leaf_count;
-                const uint64_t cnt = cov[li];
-                if (cnt >= 2u)
-                {
-                    ++cut.duplicate_leaves;
-                    if (cut.first_violation.empty())
-                    {
-                        std::ostringstream os;
-                        os << "重复：leaf cluster " << li << "（group " << c.owner_group
-                           << "）被 " << cnt << " 个选中 cluster 覆盖";
-                        cut.first_violation = os.str();
-                    }
-                }
-                else if (cnt == 0u)
-                {
-                    ++cut.hole_leaves;
-                    if (cut.first_violation.empty())
-                    {
-                        std::ostringstream os;
-                        os << "空洞：leaf cluster " << li << "（group " << c.owner_group
-                           << "）无任何选中 cluster 覆盖";
-                        cut.first_violation = os.str();
-                    }
-                }
             }
+
+            // 结构上无法判断的区域（例如粗输出本就不完整）由 R1.4 的几何覆盖回归负责；
+            // 这里只报可判定的空洞（把组替换成空集）、重复替代与规则/替代不一致，
+            // 不再用"猜父"把不可判定的情况伪装成通过。
+            cut.duplicate_leaves = cut.double_removals + cut.double_additions;
         }
     } // namespace
 
@@ -407,11 +403,12 @@ namespace lod
         Consumers cs;
         BuildConsumers(d, cs);
         std::vector<uint32_t> order;
-        // 覆盖累加需要「细 → 粗」的反向依赖：S[g] 依赖更粗组的 S，故按 depth 降序处理
+        // 替代按「细 → 粗」推进：order 是 depth 降序（粗→细），在 VerifySubstitution 内部反向遍历
         BuildDepthOrder(d, order);
-        CountCoverage(d, cs, selected, order, cut);
+        VerifySubstitution(d, cs, needs_finer, selected, order, cut);
 
-        cut.valid = (cut.hole_leaves == 0u && cut.duplicate_leaves == 0u);
+        cut.valid = (cut.hole_leaves == 0u && cut.duplicate_leaves == 0u
+            && cut.substitute_mismatches == 0u);
         if (!cut.valid && error.empty() && !cut.first_violation.empty())
             error = cut.first_violation;
         return cut.valid;
@@ -629,7 +626,8 @@ namespace lod
            << " tri_leaf=" << coarsest.tri_leaf << " tri_lowest=" << coarsest.tri_lowest
            << " far=" << int(far_ratio * 1000) << "/1000 near=" << int(near_ratio * 1000)
            << "/1000 flips=" << near_cut.closure_flips
-           << " amb=" << coarsest.ambiguous_parents << " nop=" << coarsest.parentless
+           << " dup=" << (coarsest.double_removals + coarsest.double_additions)
+           << " mism=" << coarsest.substitute_mismatches
            << " budget=" << (report.budget_matches ? "ok" : "skip")
            << " mode=" << (error_auto ? "auto" : "explicit");
         if (!coarsest.first_violation.empty())
