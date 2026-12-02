@@ -75,18 +75,21 @@ def write_gltf(path, vertices, indices, component, mode):
 
 
 def verify_geometry(entries, expected, meshlets, topology):
-    version, primitive, vertices, stride, count, _, _ = struct.unpack("<HBIBIBB", entries["GeometryHeader"])
+    version, primitive, vertices, stride, count, _, _, flags = struct.unpack("<HBIBIBBB", entries["GeometryHeader"])
     assert primitive == topology
+    # R7：只有一个当前版本；cluster 段由 flags bit0 声明，声明与段必须双向一致
+    assert version == 3, f"geometry must be the current version 3, got {version}"
+    assert (flags & ~1) == 0, f"GeometryHeader.flags 含未定义位: {flags}"
     if expected is not None:
         assert stride == 4 and count == len(expected)
         assert list(struct.unpack(f"<{count}I", entries["indices"])) == expected
     if not meshlets:
-        # 无 cluster 数据：既不该有 v2 段，也不该残留旧版段
-        assert version == 1, f"version {version} without cluster sections"
+        # 声明无 cluster：不得出现 cluster 段，也不得残留旧版段
+        assert flags == 0, f"flags {flags} 但未生成 cluster 数据"
         assert not set(CLUSTER_SECTIONS).intersection(entries)
         assert not set(LEGACY_SECTIONS).intersection(entries)
         return
-    assert version == 2, f"cluster geometry must be version 2, got {version}"
+    assert flags == 1, f"声明带 cluster 时 flags 必须为 1，实际 {flags}"
     assert not set(LEGACY_SECTIONS).intersection(entries), "旧版 meshlet* 段不应再写出"
     assert set(CLUSTER_SECTIONS).issubset(entries), sorted(CLUSTER_SECTIONS)
     verify_cluster_dag(entries, vertices, expected)
@@ -399,7 +402,7 @@ def main():
 
         # 默认（不启用 LOD）：单层 leaf-only DAG，仍是 v2 格式
         entries, _ = convert("grid-leafonly", ["--no-cluster-lod"])
-        assert struct.unpack_from("<H", entries["GeometryHeader"], 0)[0] == 2
+        assert struct.unpack_from("<H", entries["GeometryHeader"], 0)[0] == 3
         head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
         assert head["max_depth"] == 0 and head["cluster_count"] == head["leaf_count"]
         grps = [struct.unpack_from("<IIIIfffffIII", entries["cluster_groups"], o)

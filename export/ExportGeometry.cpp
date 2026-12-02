@@ -15,13 +15,16 @@ namespace pure
 #pragma pack(push,1)
     struct GeometryHeader
     {
-        uint16_t version;        // 1，或 2（含 cluster_* 段）
+        uint16_t version;        // 3 = 当前格式（cluster 段可选，由 flags 声明）
         uint8_t  primitiveType;  // PrimitiveType as uint8_t
         uint32_t vertexCount;    // Number of vertices (prefer positions.size if available)
         uint8_t  indexStride;    // 0 if no indices, otherwise 1,2,4
         uint32_t indexCount;     // Number of indices (0 if no indices)
         uint8_t  attributeCount; // Number of attributes
         uint8_t  texCoordCount;  // Number of TEXCOORD sets (attributes with names starting with "TEXCOORD")
+        // R7：bit0 = 本文件带 cluster_* 八段（1）或不带（0）。
+        // 声明与段必须双向一致：声明 1 缺段、声明 0 却出现 cluster 段都拒绝加载。
+        uint8_t  flags;
     };
 #pragma pack(pop)
 
@@ -38,11 +41,15 @@ namespace pure
             return true;
         }
 
+        // 当前格式版本：R7 起只有一个版本，cluster 段是否存在由 header.flags bit0 声明。
+        constexpr uint16_t kGeometryFormatVersion = 3;
+        constexpr uint8_t kGeometryFlagHasCluster = 0x01;
+
         GeometryHeader make_header(const Geometry &geometry,uint8_t index_stride,bool cluster_dag)
         {
             GeometryHeader h{};
-            // 2 = 带 Cluster DAG 段（contract §3.1.5）；无 cluster 数据的几何体仍写 version 1
-            h.version=cluster_dag?2:1;
+            h.version=kGeometryFormatVersion;
+            h.flags=cluster_dag?kGeometryFlagHasCluster:0;
             h.primitiveType=static_cast<uint8_t>(geometry.primitiveType);
             // Prefer positions count if available; fallback to first attribute count; otherwise 0
             if(geometry.positions.has_value() && !geometry.positions->empty())
@@ -269,7 +276,7 @@ namespace pure
         {
             if (!geometry.meshlets.has_value() || geometry.meshlets->descriptors.empty())
             {
-                // 无 cluster 数据（非三角形图元或 --no-meshlet）：不写 cluster 段，version 保持 1
+                // 无 cluster 数据（非三角形图元或 --no-meshlet）：写当前版本 + flags=0，不写 cluster 段
                 return true;
             }
 
