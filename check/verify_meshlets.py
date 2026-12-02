@@ -231,6 +231,54 @@ def verify_cluster_dag(entries, vertex_count, expected):
     return h
 
 
+class CoverageHole(AssertionError):
+    pass
+
+
+def coarsest_cut_clusters(entries):
+    """最粗合法 cut：所有 terminal 组的成员 cluster（= tri_lowest 的定义）"""
+    groups_raw = entries["cluster_groups"]
+    members_raw = entries["cluster_members"]
+    grps = [struct.unpack_from("<IIIIfffffIII", groups_raw, o) for o in range(0, len(groups_raw), 48)]
+    members = struct.unpack(f"<{len(members_raw) // 4}I", members_raw)
+    cut = []
+    for depth, moff, mcnt, gflags, cx, cy, cz, radius, error, cfirst, clim, gres in grps:
+        if gflags & 1:
+            cut.extend(members[moff:moff + mcnt])
+    return cut
+
+
+def assert_cut_covers(entries, vertices, cut_ids, tol_ratio=1e-4):
+    """R1.4 覆盖冒烟：源表面顶点必须落在最粗 cut 的某个 cluster 球内。
+
+    球是保守的（radius 已含累计误差），所以「不漏点」是必要条件；
+    粗输出不完整时该区域会有点落空。容差只吸收浮点误差，不能吞掉缺失。
+    """
+    bounds_raw = entries["cluster_bounds"]
+    bnds = [struct.unpack_from("<11f4b", bounds_raw, o) for o in range(0, len(bounds_raw), 48)]
+    xs = [v[0] for v in vertices]
+    ys = [v[1] for v in vertices]
+    zs = [v[2] for v in vertices]
+    extent = ((max(xs) - min(xs)) ** 2 + (max(ys) - min(ys)) ** 2 + (max(zs) - min(zs)) ** 2) ** 0.5
+    tol = max(1e-4, tol_ratio * extent)
+    spheres = [(bnds[c][0], bnds[c][1], bnds[c][2], bnds[c][3] + tol) for c in cut_ids]
+    uncovered = 0
+    first = None
+    for (x, y, z) in vertices:
+        covered = False
+        for (cx, cy, cz, r) in spheres:
+            if (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= r * r:
+                covered = True
+                break
+        if not covered:
+            uncovered += 1
+            if first is None:
+                first = (x, y, z)
+    if uncovered:
+        raise CoverageHole("最粗 cut 未覆盖 %d 个源顶点（首个 %s，cut=%d 个 cluster）"
+                           % (uncovered, first, len(spheres)))
+
+
 def grid_mesh(n, height=lambda x, y: 0.35 * math.sin(x * 0.7) * math.cos(y * 0.9)):
     """带起伏的平面网格：简化误差可控，足以生成多层 Cluster DAG。"""
     verts = []
@@ -348,6 +396,19 @@ def main():
         print("lod_build: passed levels=%s clusters=%s groups=%s derr=%s"
               % (stats["levels"], stats["clusters"], stats["groups"], stats["derr"]))
 
+        # R1.4：最粗 cut 必须覆盖源表面（球是保守的，漏点是缺面的必要条件）；
+        # 再用「去掉一个 cut cluster」验证这个检查确实能发现缺失，而不是恒真。
+        cut_ids = coarsest_cut_clusters(entries)
+        assert cut_ids, "最粗 cut 为空"
+        assert_cut_covers(entries, grid_verts, cut_ids)
+        saw_hole = False
+        try:
+            assert_cut_covers(entries, grid_verts, cut_ids[1:])
+        except CoverageHole:
+            saw_hole = True
+        assert saw_hole, "覆盖检查对缺失的粗 cluster 不敏感（检查失效）"
+        print("lod_coverage: passed cut_clusters=%s (缺失检测有效)" % len(cut_ids))
+
         # 显式 lod_error 低于首层跃变误差：离线裁剪生效，仍须产出合法 DAG
         trim = max(stats["derr"][0] * 0.5, 1e-6)
         entries, out = convert("grid-lod-trim", ["--cluster-lod", "--lod-max-depth=auto",
@@ -386,8 +447,12 @@ def main():
         assert head1["max_depth"] <= 1, head1
         assert head1["cluster_count"] > head1["leaf_count"], head1
         assert stats1["dropped"] != "0/0", stats1
-        print("lod_depthcap: passed levels=%s max_depth=%s dropped=%s"
-              % (stats1["levels"], head1["max_depth"], stats1["dropped"]))
+        # 混合深度最粗 cut 也必须覆盖源表面（裁剪后的 DAG 是真实的混合 cut）
+        cut1 = coarsest_cut_clusters(entries)
+        assert len(cut1) > 1, cut1
+        assert_cut_covers(entries, grid_verts, cut1)
+        print("lod_depthcap: passed levels=%s max_depth=%s dropped=%s cut_clusters=%s"
+              % (stats1["levels"], head1["max_depth"], stats1["dropped"], len(cut1)))
 
         # R1 反例：一侧近乎平坦、另一侧起伏的 96×96 网格（review §0.3 的原始参数）。
         # 修复前该配置会让某个生产组的粗输出只保留一部分（2/5），运行时用不完整粗层替代细层 ⇒ 缺面；

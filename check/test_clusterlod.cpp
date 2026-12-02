@@ -442,6 +442,20 @@ namespace
         CHECK(!gap_ok);
         CHECK(gap_cut.substitute_mismatches >= 1ull);
         CHECK_TRUE(!gap_cut.first_violation.empty());
+
+        // 多对多替代：一个生产组的粗输出分布在两个 owner 组里（R1.2 的真实形态）
+        std::vector<GroupSpec> many = {
+            GroupSpec{ 0, 0.5f, false, 0.f, 2.f, { {4, -1, 0.f, 0.2f}, {4, -1, 2.f, 0.2f} } },
+            GroupSpec{ 1, 1.0f, false, 0.f, 2.f, { {3, 0, 0.f, 1.0f} } },
+            GroupSpec{ 1, 1.0f, false, 2.f, 2.f, { {3, 0, 2.f, 1.0f} } },
+            GroupSpec{ 2, 0.f, true, 1.f, 3.f, { {2, 1, 0.f, 1.2f}, {2, 2, 2.f, 1.2f} } },
+        };
+        pure::MeshletData md_many = BuildDag(many);
+        std::vector<uint8_t> nf_many = { 0, 0, 0, 1 };
+        lod::ClusterLodCut many_cut;
+        err.clear();
+        CHECK_TRUE(lod::SelectCut(md_many, nf_many, many_cut, err));
+        ExpectCut(many_cut, {4, 5}, 4, 8, 4);
     }
 
     // ── 用例 6：§6 校验规则的阴性样本（逐条命中规则号）──
