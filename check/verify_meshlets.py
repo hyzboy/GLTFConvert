@@ -574,6 +574,23 @@ def main():
         print("lod_boundary_lock: passed open=%s closed=0 bchain=%s"
               % (stats_lock["locked"], stats_lock["bchain"]))
 
+        # R2 加固（§6.24，按需开启）：--lod-boundary-lock=triangles 把含被锁边的三角形
+        # 三个角点全部锁定 ⇒ 被锁边在每层都由构造成立。判据：同一输入下锁得更多、
+        # 最粗层三角形数不减（不为它假装有压缩率），且 bmiss 仍为 0。
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=auto",
+                              "--lod-boundary-lock=triangles", str(grid_src), str(root / "grid-lod-tri")],
+                             capture_output=True, text=True, errors="replace", timeout=300, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        tri_stats = report(run.stdout + run.stderr)
+        assert int(tri_stats["locked"]) > int(stats_lock["locked"]), (tri_stats["locked"], stats_lock["locked"])
+        assert int(tri_stats["bopen"]) == int(stats_lock["bopen"]), tri_stats["bopen"]
+        assert int(tri_stats["bmiss"]) == 0, tri_stats
+        assert int(tri_stats["tri_lowest"]) >= int(stats_lock["tri_lowest"]), tri_stats
+        print("lod_boundary_lock_triangles: passed locked=%s (edges=%s) tri_lowest=%s (edges=%s)"
+              % (tri_stats["locked"], stats_lock["locked"],
+                 tri_stats["tri_lowest"], stats_lock["tri_lowest"]))
+
         # R2 反例（§6.24 的真实根因）：带接缝的开放网格在导出后含**零面积三角形**
         # （同位置双顶点出现在同一个三角形里）——meshopt 会剔除它们，只被它引用的边随之消失。
         # 这类边不是边界，不能参与边链对拍；默认（error）模式下必须能转换成功。
@@ -598,6 +615,12 @@ def main():
                              capture_output=True, text=True, errors="replace", timeout=60, env=env)
         assert run.returncode != 0 and "lod_reduction must be in (0, 0.8)" in run.stderr, run.stderr
         print("lod_bad_reduction: rejected")
+
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--lod-boundary-lock=chained",
+                              str(grid_src), str(root / "grid-bad-lock")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "expected --lod-boundary-lock=triangles|edges" in run.stderr, run.stderr
+        print("lod_bad_boundary_lock: rejected")
 
         for name in ("short_view", "nonfinite"):
             src = root / (name + ".gltf")

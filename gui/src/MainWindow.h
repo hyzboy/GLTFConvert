@@ -84,6 +84,7 @@ private:
     QCheckBox *m_chkClusterLod = nullptr;
     QCheckBox *m_chkLodStrictTarget = nullptr;
     QCheckBox *m_chkLodBoundaryWarn = nullptr;
+    QCheckBox *m_chkLodLockTriangles = nullptr;
     QCheckBox *m_chkLodUnlimitedDepth = nullptr;
     QCheckBox *m_chkLodErrorAuto = nullptr;
     QSpinBox *m_spinLodDepth = nullptr;

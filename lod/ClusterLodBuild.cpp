@@ -1139,15 +1139,54 @@ namespace lod
                     vertex_lock[v] |= vertex_lock[st.position_remap[v]];
             }
 
-            for (size_t v = 0; v < vertex_lock.size(); ++v)
-                if (vertex_lock[v])
-                    ++stats.locked_vertices;
-
             // 同一无向边可能出现多次（非流形）；对拍只需要集合
             std::sort(protected_edges.begin(), protected_edges.end());
             protected_edges.erase(std::unique(protected_edges.begin(), protected_edges.end()), protected_edges.end());
             st.protected_edges.swap(protected_edges);
             stats.locked_edges = uint32_t(st.protected_edges.size());
+
+            // R2 加固（2026-12-02）：**只锁边的两个端点不足以保证这条边存活**。
+            // 边界边只有 1 个相邻三角形 (a,b,x)：a、b 虽不可折叠，但 x 可以折叠进 a 或 b，
+            // 使三角形退化成 (a,b,a)/(a,b,b) 被删除 ⇒ 这条边随三角形一起消失（粗层链路缩短）。
+            // 因此凡含被锁边的三角形，三个角点全部锁定 ⇒ 谁都不能被折叠走 ⇒ 三角形与边在每层都保留，
+            // 6.24 的判据由构造成立。代价是边界一环更保守（§0.4「不以压缩率换接缝」）。
+            // 可用 --lod-boundary-lock=triangles 开启（默认 edges：实测本仓库回归资产 bmiss=0，
+            // 而三角形级锁定会让最粗层 160→386 三角形，故不默认为它付压缩率代价）。
+            if ((!st.params || st.params->boundary_lock_triangles) && !st.protected_edges.empty())
+            {
+                for (size_t t = 0; t + 2 < index_total; t += 3)
+                {
+                    bool touches = false;
+                    for (int e = 0; e < 3 && !touches; ++e)
+                    {
+                        uint64_t key = 0;
+                        if (!MakePositionEdgeKey(st.position_remap, indices[t + size_t(e)],
+                                                 indices[t + size_t(e == 2 ? 0 : e + 1)], key))
+                            continue;
+                        touches = std::binary_search(st.protected_edges.begin(), st.protected_edges.end(), key);
+                    }
+                    if (!touches)
+                        continue;
+
+                    for (int e = 0; e < 3; ++e)
+                    {
+                        const uint32_t v = indices[t + size_t(e)];
+                        if (v < vertex_count)
+                            vertex_lock[v] |= meshopt_SimplifyVertex_Lock;
+                    }
+                }
+
+                // 三角形锁定后新增的顶点也要按位置等价类闭合（meshopt 的硬要求）
+                for (uint32_t v = 0; v < vertex_count; ++v)
+                    if (vertex_lock[v])
+                        vertex_lock[st.position_remap[v]] |= vertex_lock[v];
+                for (uint32_t v = 0; v < vertex_count; ++v)
+                    vertex_lock[v] |= vertex_lock[st.position_remap[v]];
+            }
+
+            for (size_t v = 0; v < vertex_lock.size(); ++v)
+                if (vertex_lock[v])
+                    ++stats.locked_vertices;
         }
         mesh.vertex_lock = vertex_lock.empty() ? nullptr : vertex_lock.data();
         st.vertex_lock = mesh.vertex_lock;

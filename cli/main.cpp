@@ -36,6 +36,10 @@ static void PrintUsage()
               << "  --lod-strict-target         Fail if the coarsest representation exceeds the target\n"
               << "  --lod-boundary-check=MODE   error (default) = fail when a coarse level drops a locked\n"
               << "                              boundary edge; warn = keep going and report bmiss=<n>\n"
+              << "  --lod-boundary-lock=MODE    edges (default) = lock the endpoints of every boundary edge;\n"
+              << "                              triangles = also lock the third corner of each triangle\n"
+              << "                              using a locked edge (chain holds by construction, but the\n"
+              << "                              whole boundary ring can no longer be simplified)\n"
               << "  --config=<file.ini>         Specify GLTFConvert.ini configuration file path\n"
               << "  -h, --help                  Show this help message\n";
 }
@@ -145,6 +149,15 @@ int main(int argc, char *argv[])
         {
             std::cerr << "[Error] Invalid option: " << a
                       << " (expected --lod-boundary-check=error|warn)\n";
+            PrintUsage();
+            return 1;
+        }
+        if (a == "--lod-boundary-lock=triangles") { options.lod_boundary_lock_triangles = true; continue; }
+        if (a == "--lod-boundary-lock=edges") { options.lod_boundary_lock_triangles = false; continue; }
+        if (a.rfind("--lod-boundary-lock=", 0) == 0)
+        {
+            std::cerr << "[Error] Invalid option: " << a
+                      << " (expected --lod-boundary-lock=triangles|edges)\n";
             PrintUsage();
             return 1;
         }

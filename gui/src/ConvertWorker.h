@@ -33,6 +33,7 @@ struct UIConvertOptions
     int lod_min_triangles = 0;          // 0 = 构建器默认
     bool lod_strict_target = false;
     bool lod_boundary_check_strict = true;  // false = 边界链缺口只告警（--lod-boundary-check=warn）
+    bool lod_boundary_lock_triangles = false; // true = 连三角形角点也锁（--lod-boundary-lock=triangles）
 };
 
 class ConvertWorker : public QObject

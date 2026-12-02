@@ -91,6 +91,7 @@ void ConvertWorker::Run()
         opts.lod_min_triangles = m_options.lod_min_triangles;
         opts.lod_strict_target = m_options.lod_strict_target;
         opts.lod_boundary_check_strict = m_options.lod_boundary_check_strict;
+        opts.lod_boundary_lock_triangles = m_options.lod_boundary_lock_triangles;
 
         opts.progress_cb = ProgressCallbackThunk;
         opts.log_cb = LogCallbackThunk;

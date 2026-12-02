@@ -65,6 +65,8 @@ typedef struct GLTFConvertOptions
     bool lod_strict_target;          // 最粗层超出 lod_target_triangles 时判定失败 (默认 false)
     bool lod_boundary_check_strict;  // 边界链对拍（契约 §6.24）失败时是否中止转换 (默认 true)
                                    // false = 只告警：报告出现 bmiss=<n>，转换继续（可能带裂缝）
+    bool lod_boundary_lock_triangles; // 边界锁强度 (默认 false)：true = 连三角形角点一起锁
+                                   //   ⇒ 6.24 由构造成立，代价是边界一环不可简化（按需加固）
 
     GLTFLogCallback      log_cb;     // 日志回调函数 (可选，为 NULL 时输出到标准控制台)
     GLTFProgressCallback progress_cb;// 进度回调函数 (可选，为 NULL 时忽略)

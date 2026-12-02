@@ -235,6 +235,13 @@ void MainWindow::SetupUI()
         "默认不勾选（硬门禁），仅在已知缺口未修好、又必须先出资产时使用。"));
     lodLayout->addWidget(m_chkLodBoundaryWarn, 9, 0, 1, 2);
 
+    m_chkLodLockTriangles = new QCheckBox(QStringLiteral("边界链加固: 连三角形角点也锁"), lodGroup);
+    m_chkLodLockTriangles->setToolTip(QStringLiteral("等价于 CLI 的 --lod-boundary-lock=triangles。"
+        "默认不勾选（只锁边界边端点，压缩率最好）。勾选后，凡含被锁边的三角形三个角点全部锁定，"
+        "被锁边界边在每一层都由构造成立；代价是边界一环不可简化"
+        "（实测 160×160 网格最粗层 160→386 三角形），仅在报告出现 bmiss>0 时按需使用。"));
+    lodLayout->addWidget(m_chkLodLockTriangles, 10, 0, 1, 2);
+
     rightLayout->addWidget(lodGroup);
 
     // TexConv 状态卡片
@@ -597,6 +604,7 @@ void MainWindow::UpdateLodControlsEnabled()
     m_spinLodTargetTriangles->setEnabled(on);
     m_chkLodStrictTarget->setEnabled(on);
     m_chkLodBoundaryWarn->setEnabled(on);
+    m_chkLodLockTriangles->setEnabled(on);
 }
 
 void MainWindow::AppendLog(int level, const QString &msg)
@@ -698,6 +706,7 @@ void MainWindow::OnStartConvert()
     options.lod_target_triangles = m_spinLodTargetTriangles->value();
     options.lod_strict_target = m_chkLodStrictTarget->isChecked();
     options.lod_boundary_check_strict = !m_chkLodBoundaryWarn->isChecked();
+    options.lod_boundary_lock_triangles = m_chkLodLockTriangles->isChecked();
 
     SetControlsEnabled(false);
     m_progressBar->setValue(0);

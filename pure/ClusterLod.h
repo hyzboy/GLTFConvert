@@ -143,5 +143,13 @@ namespace pure
         // 契约 §6.24 的边界链对拍失败时是否中止转换。默认 true（硬门禁）。
         // false 只用于「已知缺口尚未修好、但必须先出资产」：报告会输出 bmiss=<n>。
         bool boundary_check_strict = true;
+
+        // 边界锁的强度（契约 §6.24）：
+        //   false（默认）= 只锁边界边的端点（压缩率优先）。实测在本仓库全部回归资产上 bmiss=0。
+        //   true         = 连含被锁边的三角形的第三角点一起锁 ⇒ 被锁边在每层都由构造成立，
+        //                  但边界一环整体不可简化（实测 160×160 网格最粗层 160→386 三角形，
+        //                  Roof_RoundTiles mesh#1 3152→4149），因此只作为 --lod-boundary-lock=triangles
+        //                  的**按需加固**，用于 bmiss>0 的真实资产。
+        bool boundary_lock_triangles = false;
     };
 } // namespace pure
