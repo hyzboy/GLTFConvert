@@ -27,6 +27,7 @@ namespace lod
         uint32_t locked_edges = 0;     // 被锁定的源开放/非流形边数（R2 后续的边界链对拍口径）
         uint32_t bchain_groups = 0;    // 参与边界链对拍的非 terminal group 数（contract §6.24）
         uint32_t bchain_missing = 0;   // §6.24 未通过的 (group, 边) 数；仅在告警模式下非 0
+        uint32_t degenerate_triangles = 0; // 任两角点同位置的退化三角形数（不参与锁与边链统计）
         uint32_t tri_leaf = 0;         // 叶子层三角形总数（应等于源三角形数）
         uint32_t tri_lowest = 0;       // 最粗 cut（全部 terminal 组）的三角形总数
         uint32_t tri_budget = 0;       // 以 lod_error 为阈值时的 cut 三角形总数（实际渲染开销下限）

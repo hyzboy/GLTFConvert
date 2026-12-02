@@ -317,17 +317,53 @@ def grid_mesh(n, height=lambda x, y: 0.35 * math.sin(x * 0.7) * math.cos(y * 0.9
     return verts, idx
 
 
-def cube_mesh():
-    """闭合立方体：每条边恰好被两个三角形共享 ⇒ 没有开放边（用于 R2 的锁数量对照）"""
-    v = [(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.),
-         (0., 0., 1.), (1., 0., 1.), (1., 1., 1.), (0., 1., 1.)]
-    i = [0, 1, 2, 0, 2, 3,   # z=0
-         4, 6, 5, 4, 7, 6,   # z=1
-         0, 4, 5, 0, 5, 1,   # y=0
-         3, 2, 6, 3, 6, 7,   # y=1
-         0, 3, 7, 0, 7, 4,   # x=0
-         1, 5, 6, 1, 6, 2]   # x=1
-    return v, i
+def torus_mesh(R=1.0, r=0.35, nu=24, nv=12):
+    """闭合环面：每条边恰好被两个三角形共享 ⇒ 无开放边、无退化三角形（R2 的 0 锁对照）。
+
+    用环面而不是立方体：手写立方体会让部分角点在导入后重合（退化三角形），
+    那种输入本身就该被 deg= 统计并跳过，不适合当「闭合网格 0 锁」的对照。
+    """
+    verts, idx = [], []
+    for i in range(nu):
+        cu, su = math.cos(2 * math.pi * i / nu), math.sin(2 * math.pi * i / nu)
+        for j in range(nv):
+            cv, sv = math.cos(2 * math.pi * j / nv), math.sin(2 * math.pi * j / nv)
+            verts.append(((R + r * cv) * cu, (R + r * cv) * su, r * sv))
+    for i in range(nu):
+        for j in range(nv):
+            a = i * nv + j
+            b = ((i + 1) % nu) * nv + j
+            c = ((i + 1) % nu) * nv + (j + 1) % nv
+            d = i * nv + (j + 1) % nv
+            idx += [a, b, c, a, c, d]
+    return verts, idx
+
+
+def seam_grid_mesh(n):
+    """开放网格 + 边界环顶点复制：导出后会含退化三角形（§6.24 误报的真实来源）。
+
+    复制出来的顶点与原顶点同位置，导出/导入后可能在同一个三角形里出现两次 ⇒
+    零面积三角形被 meshopt 剔除，只被它引用的边随之消失。
+    """
+    W = n + 1
+    verts = [(float(x), float(y), 0.0) for y in range(W) for x in range(W)]
+    dup = {}
+    for y in range(W):
+        for x in range(W):
+            if x in (0, n) or y in (0, n):
+                dup[y * W + x] = len(verts)
+                verts.append((float(x), float(y), 0.0))
+
+    def ref(i):
+        return dup.get(i, i)
+
+    idx = []
+    for y in range(n):
+        for x in range(n):
+            v00 = y * W + x
+            v10, v01, v11 = v00 + 1, v00 + W, v00 + W + 1
+            idx += [ref(v00), ref(v10), ref(v11), ref(v00), ref(v11), ref(v01)]
+    return verts, idx
 
 
 def main():
@@ -519,23 +555,42 @@ def main():
         assert int(stats_lock["bopen"]) == 4 * 32, stats_lock["bopen"]
         assert int(stats_lock["bchain"]) >= 1, stats_lock["bchain"]
         assert int(stats_lock["bmiss"]) == 0, stats_lock["bmiss"]
-        # 闭合立方体没有开放边 ⇒ 锁数量为 0
-        cube_v, cube_i = cube_mesh()
-        cube_src = root / "cube.gltf"
-        write_gltf(cube_src, cube_v, cube_i, 5123, 4)
-        cube_out = root / "cube-lod"
+        # 闭合网格没有开放边 ⇒ 锁数量为 0（用环面：真闭合、无退化三角形）
+        torus_v, torus_i = torus_mesh()
+        closed_src = root / "torus.gltf"
+        write_gltf(closed_src, torus_v, torus_i, 5123, 4)
+        closed_out = root / "torus-lod"
         run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
                               "--lod-max-depth=auto", "--lod-error=auto",
-                              str(cube_src), str(cube_out)],
+                              str(closed_src), str(closed_out)],
                              capture_output=True, text=True, errors="replace", timeout=120, env=env)
         assert run.returncode == 0, run.stdout + run.stderr
         closed_stats = report(run.stdout + run.stderr)
         assert int(closed_stats["locked"]) == 0
+        assert int(closed_stats["deg"]) == 0, closed_stats
         # 闭合网格没有开放边 ⇒ 无可对拍，bchain 必须为 0（对拍不空转，也不假绿）
         assert int(closed_stats["bopen"]) == 0 and int(closed_stats["bchain"]) == 0, closed_stats
         assert int(closed_stats["bmiss"]) == 0, closed_stats
         print("lod_boundary_lock: passed open=%s closed=0 bchain=%s"
               % (stats_lock["locked"], stats_lock["bchain"]))
+
+        # R2 反例（§6.24 的真实根因）：带接缝的开放网格在导出后含**零面积三角形**
+        # （同位置双顶点出现在同一个三角形里）——meshopt 会剔除它们，只被它引用的边随之消失。
+        # 这类边不是边界，不能参与边链对拍；默认（error）模式下必须能转换成功。
+        seam_v, seam_i = seam_grid_mesh(24)
+        seam_src = root / "seam_grid.gltf"
+        write_gltf(seam_src, seam_v, seam_i, 5123, 4)
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=auto", "--lod-reduction=0.5",
+                              str(seam_src), str(root / "seam-lod")],
+                             capture_output=True, text=True, errors="replace", timeout=240, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        seam_stats = report(run.stdout + run.stderr)
+        assert int(seam_stats["deg"]) > 0, seam_stats          # 该输入确实含退化三角形
+        assert int(seam_stats["bmiss"]) == 0, seam_stats        # 且它们不再被当成边界缺口
+        assert int(seam_stats["bchain"]) >= 1, seam_stats       # 对拍确实跑过（不空转）
+        print("lod_degenerate_seam: passed deg=%s bopen=%s bchain=%s"
+              % (seam_stats["deg"], seam_stats["bopen"], seam_stats["bchain"]))
 
         # 参数越界必须整体失败
         run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",

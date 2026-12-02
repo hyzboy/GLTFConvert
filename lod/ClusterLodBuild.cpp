@@ -336,6 +336,18 @@ namespace lod
                     std::vector<uint64_t> own;
                     for (size_t k = 0; k + 2 < c.index_count; k += 3)
                     {
+                        // 退化三角形（任两角点同位置）不构成边界，也不参与对拍：
+                        // 它在简化前就会被剔除，其边「消失」是正确行为（§6.24 的实测根因）。
+                        bool degenerate = false;
+                        for (int e = 0; e < 3 && !degenerate; ++e)
+                        {
+                            uint64_t probe = 0;
+                            degenerate = !MakePositionEdgeKey(st.position_remap,
+                                c.indices[k + size_t(e)], c.indices[k + size_t(e == 2 ? 0 : e + 1)], probe);
+                        }
+                        if (degenerate)
+                            continue;
+
                         for (int e = 0; e < 3; ++e)
                         {
                             const uint32_t a = c.indices[k + size_t(e)];
@@ -1032,9 +1044,32 @@ namespace lod
             std::vector<uint32_t> edge_keys;
             edge_keys.reserve(size_t(triangle_count) * 3u);
             const size_t index_total = size_t(triangle_count) * 3u;
+            size_t degenerate_triangles = 0;
             for (size_t i = 0; i + 2 < index_total; i += 3)
             {
                 const uint32_t tri[3] = { indices[i], indices[i + 1], indices[i + 2] };
+
+                // 退化三角形（任两个角点**同位置**）必须整体跳过：
+                // meshopt 在简化前会把同位置顶点归并成索引相同 ⇒ 该三角形面积为零、被直接剔除，
+                // 于是只被它引用的顶点/边必然消失（实测 seam 网格：tri=(25996,25997,237)，
+                // 25997 与 237 同位置，三个点都已 Lock，简化仍把它丢掉 ⇒ 6.24 误报）。
+                // 零面积三角形不构成边界，所以它既不该产生锁，也不该计入开放边统计
+                // （否则它会把邻居真实边界边的 count 从 1 抬到 2，反而漏锁）。
+                {
+                    bool degenerate = false;
+                    for (int k = 0; k < 3 && !degenerate; ++k)
+                    {
+                        const uint32_t a = st.position_remap[tri[k]];
+                        const uint32_t b = st.position_remap[tri[(k + 1) % 3]];
+                        degenerate = (a == b);
+                    }
+                    if (degenerate)
+                    {
+                        ++degenerate_triangles;
+                        continue;
+                    }
+                }
+
                 for (int k = 0; k < 3; ++k)
                 {
                     uint32_t a = tri[k];
@@ -1062,6 +1097,7 @@ namespace lod
 
             vertex_lock.assign(vertex_count, 0u);
             std::vector<uint64_t> protected_edges; // R2 后续：与 vertex_lock 同一判据（count != 2）
+            stats.degenerate_triangles = uint32_t(degenerate_triangles);
             size_t i = 0;
             while (i < order.size())
             {
@@ -1423,12 +1459,13 @@ namespace lod
             std::snprintf(thr, sizeof(thr), "%.4g", double(stats.error_used));
         std::snprintf(buf, sizeof(buf),
             "[ClusterLOD] mesh#%u levels=%u clusters=%u leaf=%u groups=%u terminal=%u dropped=%u/%u dil=%u locked=%u "
-            "bopen=%u bchain=%u bmiss=%u "
+            "bopen=%u bchain=%u bmiss=%u deg=%u "
             "tri_leaf=%u tri_lowest=%u tri_cut=%u ext=%.4g thr=%s derr=%s err_max=%.6g err_mean=%.6g "
             "attr=%u/%u comp=%u target=%s note=%s",
             mesh_index, stats.levels, stats.clusters, stats.leaf_clusters, stats.groups,
             stats.terminal_groups, stats.dropped_groups, stats.dropped_clusters, stats.dilated_groups,
             stats.locked_vertices, stats.locked_edges, stats.bchain_groups, stats.bchain_missing,
+            stats.degenerate_triangles,
             stats.tri_leaf, stats.tri_lowest, stats.tri_budget, stats.extent, thr,
             ladder.empty() ? "-" : ladder.c_str(),
             stats.error_max, stats.error_mean,
