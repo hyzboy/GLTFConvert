@@ -83,6 +83,8 @@ private:
     // Cluster LOD
     QCheckBox *m_chkClusterLod = nullptr;
     QCheckBox *m_chkLodStrictTarget = nullptr;
+    QCheckBox *m_chkLodUnlimitedDepth = nullptr;
+    QCheckBox *m_chkLodErrorAuto = nullptr;
     QSpinBox *m_spinLodDepth = nullptr;
     QDoubleSpinBox *m_spinLodReduction = nullptr;
     QDoubleSpinBox *m_spinLodError = nullptr;

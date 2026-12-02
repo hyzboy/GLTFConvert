@@ -284,6 +284,7 @@ target_compile_definitions(GLTFConvert PRIVATE
 
 target_include_directories(GLTFConvert PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}"   # pure/ClusterLod.h：LOD 深度/误差哨兵值的唯一来源
 )
 
 target_link_libraries(GLTFConvert PRIVATE

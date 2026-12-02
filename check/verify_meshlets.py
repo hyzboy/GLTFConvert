@@ -338,7 +338,8 @@ def main():
         print("lod_leafonly: passed")
 
         # 启用 LOD（自动深度 + 自动误差）：多层 DAG，且无离线裁剪
-        entries, out = convert("grid-lod", ["--cluster-lod", "--lod-reduction=0.5"])
+        entries, out = convert("grid-lod", ["--cluster-lod", "--lod-max-depth=auto",
+                                           "--lod-error=auto", "--lod-reduction=0.5"])
         head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
         stats = report(out)
         assert int(stats["levels"]) >= 2, stats
@@ -350,12 +351,34 @@ def main():
 
         # 显式 lod_error 低于首层跃变误差：离线裁剪生效，仍须产出合法 DAG
         trim = max(stats["derr"][0] * 0.5, 1e-6)
-        entries, out = convert("grid-lod-trim", ["--cluster-lod", "--lod-error=%g" % trim])
+        entries, out = convert("grid-lod-trim", ["--cluster-lod", "--lod-max-depth=auto",
+                                                  "--lod-error=%g" % trim])
         head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
         stats_trim = report(out)
         assert int(stats_trim["dropped"].split("/")[0]) > 0, stats_trim
         assert int(stats_trim["clusters"]) < int(stats["clusters"]), (stats_trim, stats)
         print("lod_trim: passed dropped=%s" % stats_trim["dropped"])
+
+        # 深度 0 = 仅叶：即使 --cluster-lod 打开也不构建粗层（三端一致的显式语义）
+        entries, out = convert("grid-depth0", ["--cluster-lod", "--lod-max-depth=0"])
+        head0 = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        assert head0["max_depth"] == 0 and head0["cluster_count"] == head0["leaf_count"], head0
+        print("lod_depth0_leafonly: passed")
+
+        # 构建粗层却不给误差预算：必须失败，不回退到"默认自动"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=4", str(grid_src), str(root / "grid-noerr")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "lod_error must be set when building coarser levels" in run.stderr, run.stderr
+        print("lod_error_required: rejected")
+
+        # 误差值非法（0 既不是预算也不是显式的 auto）
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=4", "--lod-error=0",
+                              str(grid_src), str(root / "grid-err0")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "lod_error must be" in run.stderr, run.stderr
+        print("lod_error_zero: rejected")
 
         # 参数越界必须整体失败
         run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",

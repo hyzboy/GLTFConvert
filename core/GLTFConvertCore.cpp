@@ -72,9 +72,9 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->build_meshlets   = true;
 
     options->cluster_lod          = false;
-    options->lod_max_depth        = 0;
+    options->lod_max_depth        = pure::kLodDepthLeafOnly;
     options->lod_reduction        = 0.5f;
-    options->lod_error            = -1.0f;
+    options->lod_error            = pure::kLodErrorUnset;
     options->lod_group_size       = 32;
     options->lod_target_triangles = 0;
     options->lod_min_triangles    = 0;
@@ -84,9 +84,9 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
 // Cluster LOD 参数集中校验：越界一律报错，不做静默夹紧。
 static bool ValidateClusterLodOptions(const GLTFConvertOptions &options, std::string &err)
 {
-    if (options.lod_max_depth < -1)
+    if (options.lod_max_depth < pure::kLodDepthUnlimited)
     {
-        err = "lod_max_depth must be -1 (unlimited), 0 (unlimited) or >= 1";
+        err = "lod_max_depth must be -1 (unlimited), 0 (leaf only) or >= 1";
         return false;
     }
     if (options.lod_group_size < 1 || options.lod_group_size > 1024)
@@ -120,10 +120,26 @@ static bool ValidateClusterLodOptions(const GLTFConvertOptions &options, std::st
         err = "cluster_lod requires meshlet generation (--cluster-lod conflicts with --no-meshlet)";
         return false;
     }
-    // lod_error <= 0（默认 -1）= 自动模式，离线不做裁剪（保留完整 DAG，由运行时按像素误差选层）；这里只拦非有限值。
-    if (options.lod_error != 0.0f && !std::isfinite(options.lod_error))
+    // lod_error 三态：> 0 = 显式误差预算；-2 = 显式"自动"（保留完整 DAG，不做离线裁剪，不构成质量预算）；
+    // -1 = 未设置。启用粗层（max_depth != 0）时必须显式选择其中一种，不接受"默认自动"。
+    if (options.lod_max_depth != pure::kLodDepthLeafOnly)
     {
-        err = "lod_error must be finite; <= 0 selects the automatic threshold (no offline trimming)";
+        if (!(options.lod_error > 0.0f) && options.lod_error != pure::kLodErrorAuto)
+        {
+            err = options.lod_error == pure::kLodErrorUnset
+                ? "lod_error must be set when building coarser levels: pass a positive error budget or --lod-error=auto"
+                : "lod_error must be a positive finite value, or the explicit automatic mode (--lod-error=auto)";
+            return false;
+        }
+    }
+    if (options.lod_error > 0.0f && !std::isfinite(options.lod_error))
+    {
+        err = "lod_error must be finite";
+        return false;
+    }
+    if (options.lod_error != pure::kLodErrorAuto && options.lod_error != pure::kLodErrorUnset && !(options.lod_error > 0.0f))
+    {
+        err = "lod_error must be > 0, or -2 (explicit automatic mode); 0 and other negative values are not accepted";
         return false;
     }
     if (options.lod_target_triangles > 0 && options.lod_min_triangles > options.lod_target_triangles)

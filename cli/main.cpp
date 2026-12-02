@@ -1,4 +1,5 @@
 #include "GLTFConvertCore.h"
+#include "pure/ClusterLod.h"
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -24,9 +25,11 @@ static void PrintUsage()
               << "  --no-meshlet                Disable generating Meshlets\n"
               << "  --cluster-lod               Build hierarchical Cluster LOD DAG (requires --meshlet)\n"
               << "  --no-cluster-lod            Disable Cluster LOD (default)\n"
-              << "  --lod-depth=N               Max group depth, 0 (default) = unlimited\n"
+              << "  --lod-max-depth=N           Max group depth: 0 (default) = leaf only, N >= 1 = depth cap, auto = unlimited\n"
               << "  --lod-reduction=R           Per-group simplify ratio, 0 < R < 0.8 (default 0.5)\n"
-              << "  --lod-error=E               Local-space absolute cut error; <= 0 (default) = auto (keep all LOD levels)\n"
+              << "  --lod-error=E               Local-space absolute cut error (> 0); 'auto' = explicit automatic\n"
+              << "                              mode that keeps every level and applies no quality budget\n"
+              << "                              (required when --lod-max-depth builds coarser levels)\n"
               << "  --lod-group-size=N          Clusters per LOD group, 1..1024 (default 32)\n"
               << "  --lod-target-triangles=N    Target triangle count of the coarsest representation (0 = unset)\n"
               << "  --lod-min-triangles=N       Min triangles per cluster, 0 = builder default\n"
@@ -135,7 +138,9 @@ int main(int argc, char *argv[])
         if (a == "--no-cluster-lod" || a == "--disable-cluster-lod") { options.cluster_lod = false; continue; }
         if (a == "--lod-strict-target") { options.lod_strict_target = true; continue; }
         bool badValue = false;
-        if (MatchIntOption(a, "--lod-depth", options.lod_max_depth, badValue))
+        if (a == "--lod-max-depth=auto")
+        { options.lod_max_depth = pure::kLodDepthUnlimited; continue; }
+        if (MatchIntOption(a, "--lod-max-depth", options.lod_max_depth, badValue))
         { if (badValue) return ReportBadOptionValue(a); continue; }
         if (MatchIntOption(a, "--lod-group-size", options.lod_group_size, badValue))
         { if (badValue) return ReportBadOptionValue(a); continue; }
@@ -145,6 +150,8 @@ int main(int argc, char *argv[])
         { if (badValue) return ReportBadOptionValue(a); continue; }
         if (MatchFloatOption(a, "--lod-reduction", options.lod_reduction, badValue))
         { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (a == "--lod-error=auto")
+        { options.lod_error = pure::kLodErrorAuto; continue; }
         if (MatchFloatOption(a, "--lod-error", options.lod_error, badValue))
         { if (badValue) return ReportBadOptionValue(a); continue; }
         if (a.rfind("--config=", 0) == 0)

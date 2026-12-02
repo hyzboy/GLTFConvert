@@ -70,9 +70,9 @@ GLTFConvert [--no-images | --images-only] [--allow-u8-indices] <input.gltf|.glb>
 | `--allow-u8-indices` | 允许 uint8 索引缓冲区（默认禁用，推荐 U16/U32） |
 | `--meshlet` / `--no-meshlet` | 生成 / 不生成 Meshlet（Cluster LOD 的前置条件） |
 | `--cluster-lod` / `--no-cluster-lod` | 构建分层 Cluster LOD DAG（默认关闭；关闭时 `.geometry` 输出与不启用 LOD 逐字节等价） |
-| `--lod-depth=N` | 分组深度上限，`0`（默认）= 不限 |
+| `--lod-max-depth=N` | 分组深度上限。`0`（默认）= **仅叶**，不构建任何粗层；`N >= 1` = 允许的最大 group 深度；`auto` = 不限（由误差/目标自然收敛）。深度不是「必有 N 级」，不同区域可提前终止 |
 | `--lod-reduction=R` | 每组保留三角形比例，`0 < R < 0.8`（默认 `0.5`）；`>= 0.8` 时简化器判定「停滞」，无法生成更粗层级 |
-| `--lod-error=E` | 局部空间绝对 cut 误差阈值；`<= 0`（默认）= 自动（保留全部层级，运行时按 cut 选择）；`> 0` 时离线丢弃误差超阈值的更粗组，小于首层跃变误差会使 DAG 退化为单层（`note=leafonly`） |
+| `--lod-error=E` | 局部空间绝对 cut 误差预算，必须 `> 0`；离线丢弃超出预算的更粗组，小于首层跃变误差会使 DAG 退化为单层（`note=leafonly`）。`auto` = 显式自动模式：保留全部层级、不做离线裁剪，**不构成已验证的质量预算**。构建粗层（`--lod-max-depth != 0`）时必须显式给出 `E` 或 `auto`，不接受默认值 |
 | `--lod-group-size=N` | 每个 LOD 组的 cluster 目标数，`1..1024`（默认 `32`） |
 | `--lod-target-triangles=N` | 最粗表示的目标三角形数，`0` = 不设置 |
 | `--lod-min-triangles=N` | 每个 cluster 的最小三角形数，`0` = 构建器默认 |

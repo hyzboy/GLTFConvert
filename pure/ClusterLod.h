@@ -116,12 +116,25 @@ namespace pure
 #pragma pack(pop)
 
     // 构建参数（与 GLTFConvertOptions 的 lod_* 字段一一对应）。
+    //
+    // 深度语义（三端一致，0 与 -1 不可混用）：
+    //   0  = 仅叶 Meshlet，不构建任何粗层（默认，输出仍然是合法 v2 叶集合）
+    //  -1  = 不限深度，由误差/目标自然收敛（必须显式选择，不能由 0 代替）
+    //  >0  = 允许的最大 group.depth
+    //
+    // 误差语义：> 0 = 局部空间绝对 cut 误差阈值；-2 = 显式"自动"（离线不裁剪，保留完整 DAG，
+    // 不构成已验证的质量预算）；-1 = 未设置（启用粗层时由校验层拒绝，要求显式选择）。
+    static constexpr int   kLodDepthUnlimited   = -1;
+    static constexpr int   kLodDepthLeafOnly    = 0;
+    static constexpr float kLodErrorAuto        = -2.0f;
+    static constexpr float kLodErrorUnset       = -1.0f;
+
     struct ClusterLodParams
     {
         bool enabled = false;
-        int max_depth = 0;             // 0 或 -1 = 不限；>0 = 允许的最大 group.depth
+        int max_depth = kLodDepthLeafOnly;
         float reduction = 0.5f;        // simplify_ratio，(0, 0.8)（上限受 simplify_threshold=0.85 停滞门限约束）
-        float error = -1.0f;           // 局部空间绝对 cut 误差阈值；<= 0 = 自动（离线不裁剪，保留完整 DAG）
+        float error = kLodErrorUnset;  // 见上：>0 阈值 / -2 显式自动 / -1 未设置
         int group_size = 32;           // partition_size，[1,1024]
         int target_triangles = 0;      // 0 = 未设置
         int min_triangles = 0;         // 0 = 用构建器默认

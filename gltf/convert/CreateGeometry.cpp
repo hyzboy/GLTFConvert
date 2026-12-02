@@ -284,9 +284,10 @@ namespace gltf
 
                     const pure::ClusterLodParams &lod_params = GetClusterLodParams();
 
-                    if (lod_params.enabled)
+                    if (lod_params.enabled && lod_params.max_depth != pure::kLodDepthLeafOnly)
                     {
                         // 分层 Meshlet DAG：叶子层与所有粗层都由 clodBuild 生成
+                        // （max_depth == 0 表示「仅叶」，走下面的单层 meshlet + SynthesizeLeafOnlyDag 路径）
                         // 传入 pg.attributes（已按导出格式量化）而非源属性，使误差度量与实际渲染数据一致
                         pure::MeshletData md;
                         lod::ClusterLodStats stats;

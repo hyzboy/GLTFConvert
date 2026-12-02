@@ -28,6 +28,7 @@ add_executable(GLTFConvertQt WIN32
 target_include_directories(GLTFConvertQt PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/..   # pure/ClusterLod.h：GUI 与 CLI/核心共用同一组 LOD 哨兵值
 )
 
 target_compile_definitions(GLTFConvertQt PRIVATE
