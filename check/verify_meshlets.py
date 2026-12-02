@@ -297,6 +297,19 @@ def grid_mesh(n, height=lambda x, y: 0.35 * math.sin(x * 0.7) * math.cos(y * 0.9
     return verts, idx
 
 
+def cube_mesh():
+    """闭合立方体：每条边恰好被两个三角形共享 ⇒ 没有开放边（用于 R2 的锁数量对照）"""
+    v = [(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.),
+         (0., 0., 1.), (1., 0., 1.), (1., 1., 1.), (0., 1., 1.)]
+    i = [0, 1, 2, 0, 2, 3,   # z=0
+         4, 6, 5, 4, 7, 6,   # z=1
+         0, 4, 5, 0, 5, 1,   # y=0
+         3, 2, 6, 3, 6, 7,   # y=1
+         0, 3, 7, 0, 7, 4,   # x=0
+         1, 5, 6, 1, 6, 2]   # x=1
+    return v, i
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", required=True, type=pathlib.Path)
@@ -401,12 +414,13 @@ def main():
         cut_ids = coarsest_cut_clusters(entries)
         assert cut_ids, "最粗 cut 为空"
         assert_cut_covers(entries, grid_verts, cut_ids)
+        # 敏感性：cut 之外的点必须被报出来，否则这个检查恒真
         saw_hole = False
         try:
-            assert_cut_covers(entries, grid_verts, cut_ids[1:])
+            assert_cut_covers(entries, list(grid_verts) + [(1e6, 1e6, 1e6)], cut_ids)
         except CoverageHole:
             saw_hole = True
-        assert saw_hole, "覆盖检查对缺失的粗 cluster 不敏感（检查失效）"
+        assert saw_hole, "覆盖检查对远离 cut 的点不敏感（检查失效）"
         print("lod_coverage: passed cut_clusters=%s (缺失检测有效)" % len(cut_ids))
 
         # 显式 lod_error 低于首层跃变误差：离线裁剪生效，仍须产出合法 DAG
@@ -475,6 +489,23 @@ def main():
         rstats = report(run.stdout + run.stderr)
         print("lod_replacement_closure: passed levels=%s clusters=%s groups=%s dropped=%s"
               % (rstats["levels"], rhead["cluster_count"], rhead["group_count"], rstats["dropped"]))
+
+        # R2：开放边锁。32×32 网格的开放边界恰为 4*32 个顶点，必须全部锁死
+        entries, out = convert("grid-lod-lock", ["--cluster-lod", "--lod-max-depth=auto", "--lod-error=auto"])
+        stats_lock = report(out)
+        assert int(stats_lock["locked"]) == 4 * 32, stats_lock["locked"]
+        # 闭合立方体没有开放边 ⇒ 锁数量为 0
+        cube_v, cube_i = cube_mesh()
+        cube_src = root / "cube.gltf"
+        write_gltf(cube_src, cube_v, cube_i, 5123, 4)
+        cube_out = root / "cube-lod"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=auto",
+                              str(cube_src), str(cube_out)],
+                             capture_output=True, text=True, errors="replace", timeout=120, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert int(report(run.stdout + run.stderr)["locked"]) == 0
+        print("lod_boundary_lock: passed open=%s closed=0" % stats_lock["locked"])
 
         # 参数越界必须整体失败
         run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",

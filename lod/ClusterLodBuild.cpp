@@ -898,7 +898,76 @@ namespace lod
         mesh.vertex_positions_stride = sizeof(float) * 3;
         mesh.vertex_attributes = decoded.empty() ? nullptr : decoded.data();
         mesh.vertex_attributes_stride = stats.attr_components ? sizeof(float) * stats.attr_components : 0;
-        mesh.vertex_lock = nullptr;
+
+        // R2：开放边 / 非流形边的源顶点锁。
+        //
+        // vendor 的 lockBoundary 只锁「被不同组共享」的顶点；源网格自身的开放边界
+        // （单侧没有邻接面的边）不在它的保护范围内，简化时会被缩短，
+        // 于是同一侧边界在细层和粗层落点不同 —— 斜视角可见裂缝/T-junction。
+        // 这里按源拓扑统计无向边出现次数：1 = 开放边，> 2 = 非流形；
+        // 端点一律锁死（Lock），clodBuild 每层都会把 vertex_lock OR 进 locks（clusterlod.h:442-443）。
+        std::vector<unsigned char> vertex_lock;
+        {
+            std::vector<uint32_t> edge_keys;
+            edge_keys.reserve(size_t(triangle_count) * 3u);
+            const size_t index_total = size_t(triangle_count) * 3u;
+            for (size_t i = 0; i + 2 < index_total; i += 3)
+            {
+                const uint32_t tri[3] = { indices[i], indices[i + 1], indices[i + 2] };
+                for (int k = 0; k < 3; ++k)
+                {
+                    uint32_t a = tri[k];
+                    uint32_t b = tri[(k + 1) % 3];
+                    if (a > b)
+                    {
+                        const uint32_t t = a;
+                        a = b;
+                        b = t;
+                    }
+                    edge_keys.push_back(a);
+                    edge_keys.push_back(b);
+                }
+            }
+            std::vector<uint32_t> order(edge_keys.size() / 2u);
+            for (uint32_t e = 0; e < uint32_t(order.size()); ++e)
+                order[e] = e;
+            const uint32_t* keys = edge_keys.data();
+            std::sort(order.begin(), order.end(), [keys](uint32_t x, uint32_t y)
+            {
+                const uint64_t kx = (uint64_t(keys[x * 2u]) << 32) | keys[x * 2u + 1u];
+                const uint64_t ky = (uint64_t(keys[y * 2u]) << 32) | keys[y * 2u + 1u];
+                return kx < ky;
+            });
+
+            vertex_lock.assign(vertex_count, 0u);
+            size_t i = 0;
+            while (i < order.size())
+            {
+                const uint32_t e = order[i];
+                const uint32_t a = keys[e * 2u];
+                const uint32_t b = keys[e * 2u + 1u];
+                size_t j = i + 1;
+                while (j < order.size())
+                {
+                    const uint32_t f = order[j];
+                    if (keys[f * 2u] != a || keys[f * 2u + 1u] != b)
+                        break;
+                    ++j;
+                }
+                const size_t count = j - i;
+                if (count != 2u && a < vertex_count && b < vertex_count)
+                {
+                    vertex_lock[a] |= meshopt_SimplifyVertex_Lock;
+                    vertex_lock[b] |= meshopt_SimplifyVertex_Lock;
+                }
+                i = j;
+            }
+            for (size_t v = 0; v < vertex_lock.size(); ++v)
+                if (vertex_lock[v])
+                    ++stats.locked_vertices;
+        }
+        mesh.vertex_lock = vertex_lock.empty() ? nullptr : vertex_lock.data();
+
         mesh.attribute_count = stats.attr_components;
         // 保护所有属性分量的不连续（UV 接缝、法线八面体接缝、顶点色断口）。
         // clodBuild 会把位置重合但属性不同的顶点标记为 protect，permissive 简化即不会跨缝焊接。
@@ -1095,11 +1164,12 @@ namespace lod
         else
             std::snprintf(thr, sizeof(thr), "%.4g", double(stats.error_used));
         std::snprintf(buf, sizeof(buf),
-            "[ClusterLOD] mesh#%u levels=%u clusters=%u leaf=%u groups=%u terminal=%u dropped=%u/%u dil=%u "
+            "[ClusterLOD] mesh#%u levels=%u clusters=%u leaf=%u groups=%u terminal=%u dropped=%u/%u dil=%u locked=%u "
             "tri_leaf=%u tri_lowest=%u tri_cut=%u ext=%.4g thr=%s derr=%s err_max=%.6g err_mean=%.6g "
             "attr=%u/%u comp=%u target=%s note=%s",
             mesh_index, stats.levels, stats.clusters, stats.leaf_clusters, stats.groups,
             stats.terminal_groups, stats.dropped_groups, stats.dropped_clusters, stats.dilated_groups,
+            stats.locked_vertices,
             stats.tri_leaf, stats.tri_lowest, stats.tri_budget, stats.extent, thr,
             ladder.empty() ? "-" : ladder.c_str(),
             stats.error_max, stats.error_mean,
