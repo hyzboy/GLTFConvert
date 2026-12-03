@@ -50,6 +50,24 @@ typedef struct GLTFConvertOptions
     bool export_tangent;             // 是否导出切线 (默认 false)
     bool build_meshlets;             // 是否构建 Meshlets (默认 true)
 
+    // ---- Cluster LOD (Meshlet 分层 DAG) 参数块，默认全部关闭 ----
+    // 契约见 doc/meshlet-lod-build-contract.md 第 5 节。
+    bool cluster_lod;                // 是否构建 Cluster LOD DAG (默认 false)
+                                   // false 时写出 leaf-only DAG，渲染行为与旧版等价
+    int lod_max_depth;               // 深度上限: 0 或 -1 = 不限 (默认 0)
+                                   // >0 表示允许的最大 group.depth，必须 >=1
+    float lod_reduction;             // 每组简化比例，必须 0 < r < 0.8 (默认 0.5)
+    float lod_error;                 // 局部空间绝对 cut 误差；<=0 = 自动（离线不裁剪，默认 -1）
+                                   // 开启 cluster_lod 时必填
+    int lod_group_size;              // partition_size，1..1024 (默认 32)
+    int lod_target_triangles;        // 最粗层完整表示的目标三角形数，0 = 未设置 (默认 0)
+    int lod_min_triangles;           // 每 cluster 最小三角形数，0 = 用构建器默认 (默认 0)
+    bool lod_strict_target;          // 最粗层超出 lod_target_triangles 时判定失败 (默认 false)
+    bool lod_boundary_check_strict;  // 边界链对拍（契约 §6.24）失败时是否中止转换 (默认 true)
+                                   // false = 只告警：报告出现 bmiss=<n>，转换继续（可能带裂缝）
+    bool lod_boundary_lock_triangles; // 边界锁强度 (默认 false)：true = 连三角形角点一起锁
+                                   //   ⇒ 6.24 由构造成立，代价是边界一环不可简化（按需加固）
+
     GLTFLogCallback      log_cb;     // 日志回调函数 (可选，为 NULL 时输出到标准控制台)
     GLTFProgressCallback progress_cb;// 进度回调函数 (可选，为 NULL 时忽略)
     void                *user_data;  // 用户自定义上下文指针，会传递给回调

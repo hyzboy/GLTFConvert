@@ -1,5 +1,6 @@
 ﻿#include <vector>
 #include <cstring>
+#include <string>
 
 #include "gltf/GLTFPrimitive.h"
 #include "pure/Geometry.h"
@@ -7,10 +8,19 @@
 #include "gltf/convert/UniqueGeometryMapping.h"
 #include "common/VertexCompression.h"
 #include "gltf/import/GLTFImporter.h"
+#include "lod/ClusterLodBuild.h"
 #include <meshoptimizer.h>
 
 namespace gltf
 {
+    // 上层只接收 const char *，动态错误信息需要一个比调用栈更持久的载体
+    static std::string g_dynamic_error;
+    static const char *StoreDynamicError(const std::string &message)
+    {
+        g_dynamic_error = message;
+        return g_dynamic_error.c_str();
+    }
+
     bool CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map, const char *&error)
     {
         dstGeometry.reserve(map.uniqueRepGeomPrimIdx.size());
@@ -269,7 +279,43 @@ namespace gltf
                 {
                     const uint32_t *indices = reinterpret_cast<const uint32_t*>(pg.indicesData->data());
                     const float *positions = reinterpret_cast<const float*>(pg.positions->data());
+                    const uint32_t vertex_count_u32 = static_cast<uint32_t>(vertex_count);
+                    const uint32_t triangle_count_u32 = static_cast<uint32_t>(index_count / 3);
 
+                    const pure::ClusterLodParams &lod_params = GetClusterLodParams();
+
+                    if (lod_params.enabled && lod_params.max_depth != pure::kLodDepthLeafOnly)
+                    {
+                        // 分层 Meshlet DAG：叶子层与所有粗层都由 clodBuild 生成
+                        // （max_depth == 0 表示「仅叶」，走下面的单层 meshlet + SynthesizeLeafOnlyDag 路径）
+                        // 传入 pg.attributes（已按导出格式量化）而非源属性，使误差度量与实际渲染数据一致
+                        pure::MeshletData md;
+                        lod::ClusterLodStats stats;
+                        std::string lod_error;
+
+                        if (index_count % 3 != 0)
+                            return fail("expanded index count is not a multiple of 3");
+
+                        if (!lod::BuildClusterDag(positions, vertex_count_u32, indices, triangle_count_u32,
+                                &pg.attributes, lod_params, md, stats, lod_error))
+                            return fail(StoreDynamicError(lod_error));
+
+                        lod::AppendBuildReport(lod::FormatBuildReport(static_cast<uint32_t>(u), stats));
+                        if (stats.degenerate_triangles)
+                        {
+                            // 退化三角形（任两角点同位置）不参与加锁与 §6.24 对拍，但它们仍被导出。
+                            // 只会浪费索引、渲染不出面，属于资产问题，提示一次即可。
+                            // 前缀刻意写成 [ClusterLOD.warn]，不与报告行（含 "[ClusterLOD]"）混淆。
+                            lod::AppendBuildReport("[ClusterLOD.warn] mesh#" + std::to_string(u) +
+                                " degenerate_triangles=" + std::to_string(stats.degenerate_triangles) +
+                                "（任两角点同位置：已排除在边界加锁与链对拍之外，建议在 DCC 侧清理）");
+                        }
+                        if (!stats.oracle.empty())
+                            lod::AppendBuildReport(stats.oracle);   // cut oracle 自检行（独立口径）
+                        pg.meshlets = std::move(md);
+                    }
+                    else
+                    {
                     constexpr size_t max_vertices = 64;
                     constexpr size_t max_triangles = 124;
                     constexpr float cone_weight = 0.5f;
@@ -346,10 +392,15 @@ namespace gltf
                             md.bounds.push_back(mb);
                         }
 
+                        std::string lod_error;
+                        if (!lod::SynthesizeLeafOnlyDag(md, lod_error))
+                            return fail(StoreDynamicError(lod_error));
+
                         pg.meshlets = std::move(md);
                     }
                     else
                         return fail("meshlet generation produced no meshlets");
+                    }
                 }
             }
 

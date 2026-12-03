@@ -82,6 +82,16 @@ void ConvertWorker::Run()
         opts.build_meshlets = m_options.make_meshlet;
         opts.export_images = m_options.export_images;
         opts.images_only = m_options.images_only;
+        opts.cluster_lod = m_options.cluster_lod;
+        opts.lod_max_depth = m_options.lod_max_depth;
+        opts.lod_reduction = m_options.lod_reduction;
+        opts.lod_error = m_options.lod_error;
+        opts.lod_group_size = m_options.lod_group_size;
+        opts.lod_target_triangles = m_options.lod_target_triangles;
+        opts.lod_min_triangles = m_options.lod_min_triangles;
+        opts.lod_strict_target = m_options.lod_strict_target;
+        opts.lod_boundary_check_strict = m_options.lod_boundary_check_strict;
+        opts.lod_boundary_lock_triangles = m_options.lod_boundary_lock_triangles;
 
         opts.progress_cb = ProgressCallbackThunk;
         opts.log_cb = LogCallbackThunk;

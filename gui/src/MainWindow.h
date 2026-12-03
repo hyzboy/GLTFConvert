@@ -15,6 +15,8 @@ class QComboBox;
 class QLineEdit;
 class QRadioButton;
 class QGroupBox;
+class QSpinBox;
+class QDoubleSpinBox;
 
 #include "ConvertWorker.h"
 
@@ -54,6 +56,7 @@ private:
     void CheckTexConvEnvironment();
     void AddFilePath(const QString &path);
     void SetControlsEnabled(bool enabled);
+    void UpdateLodControlsEnabled();
     void AppendLog(int level, const QString &msg);
 
     // File table
@@ -77,6 +80,19 @@ private:
     QCheckBox *m_chkExportImages = nullptr;
     QCheckBox *m_chkImagesOnly = nullptr;
 
+    // Cluster LOD
+    QCheckBox *m_chkClusterLod = nullptr;
+    QCheckBox *m_chkLodStrictTarget = nullptr;
+    QCheckBox *m_chkLodBoundaryWarn = nullptr;
+    QCheckBox *m_chkLodLockTriangles = nullptr;
+    QCheckBox *m_chkLodUnlimitedDepth = nullptr;
+    QCheckBox *m_chkLodErrorAuto = nullptr;
+    QSpinBox *m_spinLodDepth = nullptr;
+    QDoubleSpinBox *m_spinLodReduction = nullptr;
+    QDoubleSpinBox *m_spinLodError = nullptr;
+    QSpinBox *m_spinLodGroupSize = nullptr;
+    QSpinBox *m_spinLodTargetTriangles = nullptr;
+
     // TexConv info
     QLabel *m_lblTexConvStatus = nullptr;
 
@@ -95,4 +111,5 @@ private:
     ConvertWorker *m_worker = nullptr;
 
     QStringList m_fileList;
+    bool m_baseControlsEnabled = true;
 };

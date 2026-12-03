@@ -5,11 +5,18 @@ import argparse
 import base64
 import collections
 import json
+import math
 import os
 import pathlib
 import struct
 import subprocess
 import tempfile
+
+CLUSTER_SECTIONS = ("cluster_header", "cluster_meshlets", "cluster_vertices",
+                    "cluster_triangles", "cluster_bounds", "cluster_groups",
+                    "cluster_members", "cluster_leaf_ids")
+LEGACY_SECTIONS = ("meshlets", "meshlet_vertices", "meshlet_triangles", "meshlet_bounds")
+FLT_MAX = 3.4028234663852886e+38
 
 
 def pack_entries(path):
@@ -68,33 +75,295 @@ def write_gltf(path, vertices, indices, component, mode):
 
 
 def verify_geometry(entries, expected, meshlets, topology):
-    _, primitive, vertices, stride, count, _, _ = struct.unpack("<HBIBIBB", entries["GeometryHeader"])
+    version, primitive, vertices, stride, count, _, _, flags = struct.unpack("<HBIBIBBB", entries["GeometryHeader"])
     assert primitive == topology
+    # R7：只有一个当前版本；cluster 段由 flags bit0 声明，声明与段必须双向一致
+    assert version == 3, f"geometry must be the current version 3, got {version}"
+    assert (flags & ~1) == 0, f"GeometryHeader.flags 含未定义位: {flags}"
     if expected is not None:
         assert stride == 4 and count == len(expected)
         assert list(struct.unpack(f"<{count}I", entries["indices"])) == expected
-    names = {"meshlets", "meshlet_vertices", "meshlet_triangles", "meshlet_bounds"}
     if not meshlets:
-        assert not names.intersection(entries)
+        # 声明无 cluster：不得出现 cluster 段，也不得残留旧版段
+        assert flags == 0, f"flags {flags} 但未生成 cluster 数据"
+        assert not set(CLUSTER_SECTIONS).intersection(entries)
+        assert not set(LEGACY_SECTIONS).intersection(entries)
         return
-    assert names.issubset(entries)
-    desc, mapping, triangles, bounds = (entries[name] for name in
-        ("meshlets", "meshlet_vertices", "meshlet_triangles", "meshlet_bounds"))
-    assert len(desc) % 16 == 0 and len(bounds) == len(desc) // 16 * 48
-    assert len(mapping) % 4 == 0 and len(triangles) % 3 == 0
-    vertex_map = struct.unpack(f"<{len(mapping) // 4}I", mapping)
-    reconstructed = []
-    for offset in range(0, len(desc), 16):
-        vo, to, vc, tc, _, _ = struct.unpack_from("<IIBBHI", desc, offset)
-        assert 0 < vc <= 64 and 0 < tc <= 124
-        assert vo + vc <= len(vertex_map) and (to + tc) * 3 <= len(triangles)
-        assert all(v < vertices for v in vertex_map[vo:vo + vc])
-        for t in range(to, to + tc):
-            local = triangles[t * 3:t * 3 + 3]
-            assert all(i < vc for i in local)
-            reconstructed.append(tuple(vertex_map[vo + i] for i in local))
-    expected_triangles = [tuple(expected[i:i + 3]) for i in range(0, len(expected), 3)]
-    assert collections.Counter(reconstructed) == collections.Counter(expected_triangles)
+    assert flags == 1, f"声明带 cluster 时 flags 必须为 1，实际 {flags}"
+    assert not set(LEGACY_SECTIONS).intersection(entries), "旧版 meshlet* 段不应再写出"
+    assert set(CLUSTER_SECTIONS).issubset(entries), sorted(CLUSTER_SECTIONS)
+    verify_cluster_dag(entries, vertices, expected)
+
+
+def parse_cluster_header(raw):
+    assert len(raw) == 64, len(raw)
+    (magic, fmt, flags, cluster_count, group_count, member_total, leaf_count,
+     vertex_total, triangle_total, bvh_nodes, bvh_roots, max_depth,
+     cluster_rs, group_rs, bounds_rs, max_vertices, max_triangles,
+     res0, res1, res2) = struct.unpack("<IHHIIIIIIIIHHHHHHIII", raw)
+    return {
+        "magic": magic, "format_version": fmt, "flags": flags,
+        "cluster_count": cluster_count, "group_count": group_count,
+        "member_total": member_total, "leaf_count": leaf_count,
+        "vertex_total": vertex_total, "triangle_total": triangle_total,
+        "bvh_node_count": bvh_nodes, "bvh_root_count": bvh_roots,
+        "max_depth": max_depth, "cluster_record_size": cluster_rs,
+        "group_record_size": group_rs, "bounds_record_size": bounds_rs,
+        "max_cluster_vertices": max_vertices, "max_cluster_triangles": max_triangles,
+        "reserved": (res0, res1, res2),
+    }
+
+
+def verify_cluster_dag(entries, vertex_count, expected):
+    """contract 第 6 节：文件级 + DAG 结构自检（Python 侧独立实现，与 C++ 校验器互查）"""
+    h = parse_cluster_header(entries["cluster_header"])
+    assert h["magic"] == 0x444F4C43, hex(h["magic"])          # 'CLOD'
+    assert h["format_version"] == 1
+    assert h["cluster_record_size"] == 32
+    assert h["group_record_size"] == 48
+    assert h["bounds_record_size"] == 48
+    assert h["max_cluster_vertices"] == 64
+    assert h["max_cluster_triangles"] == 124
+    assert h["reserved"] == (0, 0, 0)
+    assert (h["flags"] & 1) == ((h["bvh_node_count"] > 0) or (h["bvh_root_count"] > 0))
+
+    clus_raw, vert_raw, tri_raw = (entries["cluster_meshlets"],
+        entries["cluster_vertices"], entries["cluster_triangles"])
+    bounds_raw, groups_raw, members_raw, leaves_raw = (entries["cluster_bounds"],
+        entries["cluster_groups"], entries["cluster_members"], entries["cluster_leaf_ids"])
+    assert len(clus_raw) == h["cluster_count"] * 32
+    assert len(groups_raw) == h["group_count"] * 48
+    assert len(members_raw) == h["member_total"] * 4
+    assert len(leaves_raw) == h["leaf_count"] * 4
+    assert len(vert_raw) == h["vertex_total"] * 4
+    assert len(tri_raw) == h["triangle_total"] * 3
+    assert h["cluster_count"] > 0 and h["group_count"] > 0
+
+    clsts = [struct.unpack_from("<IIIIiBBBBHHI", clus_raw, o) for o in range(0, len(clus_raw), 32)]
+    grps = [struct.unpack_from("<IIIIfffffIII", groups_raw, o) for o in range(0, len(groups_raw), 48)]
+    members = struct.unpack(f"<{len(members_raw) // 4}I", members_raw)
+    leaf_ids = struct.unpack(f"<{len(leaves_raw) // 4}I", leaves_raw)
+    bnds = [struct.unpack_from("<11f4b", bounds_raw, o)
+            for o in range(0, len(bounds_raw), 48)]
+    assert len(bnds) == h["cluster_count"]
+    vpool = struct.unpack(f"<{len(vert_raw) // 4}I", vert_raw)
+    tpool = [tri_raw[i:i + 3] for i in range(0, len(tri_raw), 3)]
+    assert len(tpool) == h["triangle_total"]
+
+    for gid, (depth, moff, mcnt, gflags, cx, cy, cz, radius, error,
+              cfirst, clim, gres) in enumerate(grps):
+        assert gres == 0 and mcnt >= 1, gid
+        assert depth <= h["max_depth"]
+        assert moff + mcnt <= len(members) and cfirst + clim <= h["cluster_count"]
+        assert math.isfinite(radius) and radius >= 0.0
+        assert math.isfinite(cx) and math.isfinite(cy) and math.isfinite(cz)
+        terminal = (gflags & 1) != 0
+        assert terminal == (error == FLT_MAX), (gid, error, gflags)
+        assert (error >= 0.0) or terminal
+        referenced = any(c[4] == gid for c in clsts)
+        assert terminal == (not referenced), gid
+
+    vertex_sum = triangle_sum = 0
+    leaf_set = []
+    owner_members = collections.defaultdict(set)
+    group_ranges = []
+    for cid, (vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8,
+              cflags, cr16, cr32) in enumerate(clsts):
+        assert r8 == 0 and cr16 == 0 and cr32 == 0, cid
+        assert 0 < vcnt <= 64 and 0 < tcnt <= 124, cid
+        assert owner < len(grps), cid
+        assert bidx < len(bnds), cid
+        assert depth == grps[owner][0], (cid, depth)
+        assert (cflags & 1) == (1 if refined == -1 else 0), cid
+        assert refined == -1 or 0 <= refined < len(grps), cid
+        assert vo + vcnt <= len(vpool) and to + tcnt <= len(tpool), cid
+        vertex_sum += vcnt
+        triangle_sum += tcnt
+        leaf = refined == -1
+        if leaf:
+            assert depth == 0, cid
+            leaf_set.append(cid)
+        else:
+            assert grps[refined][0] == depth - 1, cid
+            assert grps[owner][3] & 1 or grps[owner][8] >= grps[refined][8], cid
+        assert cid not in owner_members[owner], cid
+        owner_members[owner].add(cid)
+    assert vertex_sum == h["vertex_total"] == len(vpool), (vertex_sum, h["vertex_total"])
+    assert triangle_sum * 3 == len(tri_raw), (triangle_sum, len(tri_raw))
+    assert triangle_sum == h["triangle_total"]
+
+    # 成员表是 cluster id 的完整划分，且与 owner 一致
+    assert sorted(members) == list(range(h["cluster_count"]))
+    assert len(members) == h["member_total"]
+    for gid, (depth, moff, mcnt, gflags, cx, cy, cz, radius, error,
+              cfirst, clim, gres) in enumerate(grps):
+        assert set(members[moff:moff + mcnt]) == owner_members[gid], gid
+        group_ranges.append((cfirst, clim))
+        assert clim >= 1
+
+    # cluster 存储区间 [cluster_first, cluster_first+cluster_limit) 无重叠
+    spans = sorted((f, f + n) for f, n in group_ranges)
+    for (a0, a1), (b0, b1) in zip(spans, spans[1:]):
+        assert a1 <= b0, (a0, a1, b0, b1)
+    assert sum(n for _, n in group_ranges) == h["cluster_count"]
+
+    assert leaf_set == sorted(leaf_ids) == list(leaf_set), (len(leaf_set), len(leaf_ids))
+    assert len(leaf_ids) == h["leaf_count"] and leaf_ids
+
+    # 索引合法性 + 局部索引范围
+    for cid, (vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8,
+              cflags, cr16, cr32) in enumerate(clsts):
+        table = vpool[vo:vo + vcnt]
+        assert all(v < vertex_count for v in table), cid
+        for t in range(to, to + tcnt):
+            assert all(i < vcnt for i in tpool[t]), (cid, t)
+
+    # 叶子精确覆盖源三角形
+    # R5：比较必须**保留绕序** —— (a,b,c)/(b,c,a)/(c,a,b) 三种循环旋转等价，取字典序最小者；
+    # 反向排列 (a,c,b) 不等价。此前用 sorted() 会把「删掉正向面 + 复制反向面」判成相同。
+    # 加载侧 `GeometryLoader.cpp::VerifyLeafContent` 用同一规则在发布前对拍（R4 后续）。
+    if expected is not None:
+        def tri_key(a, b, c):
+            return min((a, b, c), (b, c, a), (c, a, b))
+
+        got = []
+        for cid in leaf_set:
+            vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8, cflags, cr16, cr32 = clsts[cid]
+            table = vpool[vo:vo + vcnt]
+            for t in range(to, to + tcnt):
+                got.append(tri_key(*(table[i] for i in tpool[t])))
+        src = [tri_key(expected[i], expected[i + 1], expected[i + 2])
+               for i in range(0, len(expected), 3)]
+        assert collections.Counter(got) == collections.Counter(src), (len(got), len(src))
+
+    # 顶点/三角形池严格拼满（与加载器 §6.2 同一判据：无重叠、无空洞、无零长）
+    for spans, total, what in (
+            (sorted((c[0], c[5]) for c in clsts), h["vertex_total"], "vertices"),
+            (sorted((c[1], c[6]) for c in clsts), h["triangle_total"], "triangles")):
+        cursor = 0
+        for off, cnt in spans:
+            assert cnt > 0 and off == cursor, (what, off, cursor, cnt)
+            cursor += cnt
+        assert cursor == total, (what, cursor, total)
+
+    # 至少一个 cluster 达到 max_depth
+    assert max(grps[g][0] for g in range(len(grps))) == h["max_depth"]
+    return h
+
+
+class CoverageHole(AssertionError):
+    pass
+
+
+def coarsest_cut_clusters(entries):
+    """最粗合法 cut：所有 terminal 组的成员 cluster（= tri_lowest 的定义）"""
+    groups_raw = entries["cluster_groups"]
+    members_raw = entries["cluster_members"]
+    grps = [struct.unpack_from("<IIIIfffffIII", groups_raw, o) for o in range(0, len(groups_raw), 48)]
+    members = struct.unpack(f"<{len(members_raw) // 4}I", members_raw)
+    cut = []
+    for depth, moff, mcnt, gflags, cx, cy, cz, radius, error, cfirst, clim, gres in grps:
+        if gflags & 1:
+            cut.extend(members[moff:moff + mcnt])
+    return cut
+
+
+def assert_cut_covers(entries, vertices, cut_ids, tol_ratio=1e-4):
+    """R1.4 覆盖冒烟：源表面顶点必须落在最粗 cut 的某个 cluster 球内。
+
+    球是保守的（radius 已含累计误差），所以「不漏点」是必要条件；
+    粗输出不完整时该区域会有点落空。容差只吸收浮点误差，不能吞掉缺失。
+    """
+    bounds_raw = entries["cluster_bounds"]
+    bnds = [struct.unpack_from("<11f4b", bounds_raw, o) for o in range(0, len(bounds_raw), 48)]
+    xs = [v[0] for v in vertices]
+    ys = [v[1] for v in vertices]
+    zs = [v[2] for v in vertices]
+    extent = ((max(xs) - min(xs)) ** 2 + (max(ys) - min(ys)) ** 2 + (max(zs) - min(zs)) ** 2) ** 0.5
+    tol = max(1e-4, tol_ratio * extent)
+    spheres = [(bnds[c][0], bnds[c][1], bnds[c][2], bnds[c][3] + tol) for c in cut_ids]
+    uncovered = 0
+    first = None
+    for (x, y, z) in vertices:
+        covered = False
+        for (cx, cy, cz, r) in spheres:
+            if (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= r * r:
+                covered = True
+                break
+        if not covered:
+            uncovered += 1
+            if first is None:
+                first = (x, y, z)
+    if uncovered:
+        raise CoverageHole("最粗 cut 未覆盖 %d 个源顶点（首个 %s，cut=%d 个 cluster）"
+                           % (uncovered, first, len(spheres)))
+
+
+def grid_mesh(n, height=lambda x, y: 0.35 * math.sin(x * 0.7) * math.cos(y * 0.9)):
+    """带起伏的平面网格：简化误差可控，足以生成多层 Cluster DAG。"""
+    verts = []
+    for y in range(n + 1):
+        for x in range(n + 1):
+            verts.append((float(x), float(y), height(x, y)))
+
+    def at(x, y):
+        return y * (n + 1) + x
+
+    idx = []
+    for y in range(n):
+        for x in range(n):
+            v00, v10, v01, v11 = at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)
+            idx += [v00, v10, v11, v00, v11, v01]
+    return verts, idx
+
+
+def torus_mesh(R=1.0, r=0.35, nu=24, nv=12):
+    """闭合环面：每条边恰好被两个三角形共享 ⇒ 无开放边、无退化三角形（R2 的 0 锁对照）。
+
+    用环面而不是立方体：手写立方体会让部分角点在导入后重合（退化三角形），
+    那种输入本身就该被 deg= 统计并跳过，不适合当「闭合网格 0 锁」的对照。
+    """
+    verts, idx = [], []
+    for i in range(nu):
+        cu, su = math.cos(2 * math.pi * i / nu), math.sin(2 * math.pi * i / nu)
+        for j in range(nv):
+            cv, sv = math.cos(2 * math.pi * j / nv), math.sin(2 * math.pi * j / nv)
+            verts.append(((R + r * cv) * cu, (R + r * cv) * su, r * sv))
+    for i in range(nu):
+        for j in range(nv):
+            a = i * nv + j
+            b = ((i + 1) % nu) * nv + j
+            c = ((i + 1) % nu) * nv + (j + 1) % nv
+            d = i * nv + (j + 1) % nv
+            idx += [a, b, c, a, c, d]
+    return verts, idx
+
+
+def seam_grid_mesh(n):
+    """开放网格 + 边界环顶点复制：导出后会含退化三角形（§6.24 误报的真实来源）。
+
+    复制出来的顶点与原顶点同位置，导出/导入后可能在同一个三角形里出现两次 ⇒
+    零面积三角形被 meshopt 剔除，只被它引用的边随之消失。
+    """
+    W = n + 1
+    verts = [(float(x), float(y), 0.0) for y in range(W) for x in range(W)]
+    dup = {}
+    for y in range(W):
+        for x in range(W):
+            if x in (0, n) or y in (0, n):
+                dup[y * W + x] = len(verts)
+                verts.append((float(x), float(y), 0.0))
+
+    def ref(i):
+        return dup.get(i, i)
+
+    idx = []
+    for y in range(n):
+        for x in range(n):
+            v00 = y * W + x
+            v10, v01, v11 = v00 + 1, v00 + W, v00 + W + 1
+            idx += [ref(v00), ref(v10), ref(v11), ref(v00), ref(v11), ref(v01)]
+    return verts, idx
 
 
 def main():
@@ -147,8 +416,211 @@ def main():
             entries = pack_entries(geometries[0])
             verify_geometry(entries, expected, meshlets, topology)
             if name == "u8":
-                assert len(entries["meshlets"]) > 16
+                assert len(entries["cluster_meshlets"]) > 32
             print(f"{name}: passed")
+
+        # ---- Cluster DAG（contract 第 3/5/6 节）----
+        grid_verts, grid_idx = grid_mesh(32)
+        grid_src = root / "grid.gltf"
+        write_gltf(grid_src, grid_verts, grid_idx, 5123, 4)
+
+        def convert(out_name, flags):
+            out = root / out_name
+            run = subprocess.run([str(args.exe.resolve()), "--no-images", *flags,
+                                  str(grid_src), str(out)],
+                                 capture_output=True, text=True, errors="replace",
+                                 timeout=180, env=env)
+            assert run.returncode == 0, f"{out_name}: {run.stdout}\n{run.stderr}"
+            geometries = list(out.rglob("*.geometry"))
+            assert len(geometries) == 1, f"{out_name}: {geometries}"
+            return pack_entries(geometries[0]), run.stdout + run.stderr
+
+        def report(text):
+            line = next((l for l in text.splitlines() if "[ClusterLOD]" in l), None)
+            assert line, f"缺少 ClusterLOD 构建报告：{text[-400:]}"
+            fields = dict(tok.split("=", 1) for tok in line.split() if "=" in tok)
+            raw = fields.get("derr", "")
+            fields["derr"] = [] if raw in ("", "-") else [float(v) for v in raw.split("/") if v]
+            return fields
+
+        # 默认（不启用 LOD）：单层 leaf-only DAG，仍是 v2 格式
+        entries, _ = convert("grid-leafonly", ["--no-cluster-lod"])
+        assert struct.unpack_from("<H", entries["GeometryHeader"], 0)[0] == 3
+        head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        assert head["max_depth"] == 0 and head["cluster_count"] == head["leaf_count"]
+        grps = [struct.unpack_from("<IIIIfffffIII", entries["cluster_groups"], o)
+                for o in range(0, len(entries["cluster_groups"]), 48)]
+        assert all(g[3] & 1 and g[8] == FLT_MAX for g in grps), "leaf-only 组必须全部 terminal"
+        print("lod_leafonly: passed")
+
+        # 启用 LOD（自动深度 + 自动误差）：多层 DAG，且无离线裁剪
+        entries, out = convert("grid-lod", ["--cluster-lod", "--lod-max-depth=auto",
+                                           "--lod-error=auto", "--lod-reduction=0.5"])
+        head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        stats = report(out)
+        assert int(stats["levels"]) >= 2, stats
+        assert stats["dropped"] == "0/0", stats
+        assert head["max_depth"] >= 1 and head["cluster_count"] > head["leaf_count"], head
+        assert stats["derr"], stats
+        print("lod_build: passed levels=%s clusters=%s groups=%s derr=%s"
+              % (stats["levels"], stats["clusters"], stats["groups"], stats["derr"]))
+
+        # R1.4：最粗 cut 必须覆盖源表面（球是保守的，漏点是缺面的必要条件）；
+        # 再用「去掉一个 cut cluster」验证这个检查确实能发现缺失，而不是恒真。
+        cut_ids = coarsest_cut_clusters(entries)
+        assert cut_ids, "最粗 cut 为空"
+        assert_cut_covers(entries, grid_verts, cut_ids)
+        # 敏感性：cut 之外的点必须被报出来，否则这个检查恒真
+        saw_hole = False
+        try:
+            assert_cut_covers(entries, list(grid_verts) + [(1e6, 1e6, 1e6)], cut_ids)
+        except CoverageHole:
+            saw_hole = True
+        assert saw_hole, "覆盖检查对远离 cut 的点不敏感（检查失效）"
+        print("lod_coverage: passed cut_clusters=%s (缺失检测有效)" % len(cut_ids))
+
+        # 显式 lod_error 低于首层跃变误差：离线裁剪生效，仍须产出合法 DAG
+        trim = max(stats["derr"][0] * 0.5, 1e-6)
+        entries, out = convert("grid-lod-trim", ["--cluster-lod", "--lod-max-depth=auto",
+                                                  "--lod-error=%g" % trim])
+        head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        stats_trim = report(out)
+        assert int(stats_trim["dropped"].split("/")[0]) > 0, stats_trim
+        assert int(stats_trim["clusters"]) < int(stats["clusters"]), (stats_trim, stats)
+        print("lod_trim: passed dropped=%s" % stats_trim["dropped"])
+
+        # 深度 0 = 仅叶：即使 --cluster-lod 打开也不构建粗层（三端一致的显式语义）
+        entries, out = convert("grid-depth0", ["--cluster-lod", "--lod-max-depth=0"])
+        head0 = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        assert head0["max_depth"] == 0 and head0["cluster_count"] == head0["leaf_count"], head0
+        print("lod_depth0_leafonly: passed")
+
+        # 构建粗层却不给误差预算：必须失败，不回退到"默认自动"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=4", str(grid_src), str(root / "grid-noerr")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "lod_error must be set when building coarser levels" in run.stderr, run.stderr
+        print("lod_error_required: rejected")
+
+        # 误差值非法（0 既不是预算也不是显式的 auto）
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=4", "--lod-error=0",
+                              str(grid_src), str(root / "grid-err0")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "lod_error must be" in run.stderr, run.stderr
+        print("lod_error_zero: rejected")
+
+        # 深度上限：超过上限的层必须被整体撤销（R1 闭包），不得出现「假叶」
+        entries, out = convert("grid-lod-depth1", ["--cluster-lod", "--lod-max-depth=1", "--lod-error=auto"])
+        head1 = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        stats1 = report(out)
+        assert head1["max_depth"] <= 1, head1
+        assert head1["cluster_count"] > head1["leaf_count"], head1
+        assert stats1["dropped"] != "0/0", stats1
+        # 混合深度最粗 cut 也必须覆盖源表面（裁剪后的 DAG 是真实的混合 cut）
+        cut1 = coarsest_cut_clusters(entries)
+        assert len(cut1) > 1, cut1
+        assert_cut_covers(entries, grid_verts, cut1)
+        print("lod_depthcap: passed levels=%s max_depth=%s dropped=%s cut_clusters=%s"
+              % (stats1["levels"], head1["max_depth"], stats1["dropped"], len(cut1)))
+
+        # R1 反例：一侧近乎平坦、另一侧起伏的 96×96 网格（review §0.3 的原始参数）。
+        # 修复前该配置会让某个生产组的粗输出只保留一部分（2/5），运行时用不完整粗层替代细层 ⇒ 缺面；
+        # 现在构建期保证「要么全保留、要么全撤销」，转换必须成功且通过全部结构校验。
+        ridge_verts, ridge_idx = grid_mesh(
+            96, lambda x, y: (0.02 if x < 48 else 1.0) * math.sin(0.71 * x) * math.cos(0.91 * y))
+        ridge_src = root / "ridge.gltf"
+        write_gltf(ridge_src, ridge_verts, ridge_idx, 5123, 4)
+        out = root / "ridge-lod"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=0.00546071865",
+                              "--lod-group-size=8", str(ridge_src), str(out)],
+                             capture_output=True, text=True, errors="replace", timeout=240, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        rgeoms = list(out.rglob("*.geometry"))
+        assert len(rgeoms) == 1, rgeoms
+        rentries = pack_entries(rgeoms[0])
+        rhead = verify_cluster_dag(rentries, len(ridge_verts), ridge_idx)
+        assert rhead["cluster_count"] >= rhead["leaf_count"], rhead
+        rstats = report(run.stdout + run.stderr)
+        print("lod_replacement_closure: passed levels=%s clusters=%s groups=%s dropped=%s"
+              % (rstats["levels"], rhead["cluster_count"], rhead["group_count"], rstats["dropped"]))
+
+        # R2：开放边锁。32×32 网格的开放边界恰为 4*32 个顶点，必须全部锁死
+        # （同位置的属性接缝重复顶点也会被锁，故取 >=；bopen 按位置去重仍是 4*32）
+        entries, out = convert("grid-lod-lock", ["--cluster-lod", "--lod-max-depth=auto", "--lod-error=auto"])
+        stats_lock = report(out)
+        assert int(stats_lock["locked"]) >= 4 * 32, stats_lock["locked"]
+        # R2 后续（§6.24）：边界链对拍必须真的跑过——开放边数 = 4*32，且至少覆盖到粗层组
+        assert int(stats_lock["bopen"]) == 4 * 32, stats_lock["bopen"]
+        assert int(stats_lock["bchain"]) >= 1, stats_lock["bchain"]
+        assert int(stats_lock["bmiss"]) == 0, stats_lock["bmiss"]
+        # 闭合网格没有开放边 ⇒ 锁数量为 0（用环面：真闭合、无退化三角形）
+        torus_v, torus_i = torus_mesh()
+        closed_src = root / "torus.gltf"
+        write_gltf(closed_src, torus_v, torus_i, 5123, 4)
+        closed_out = root / "torus-lod"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=auto",
+                              str(closed_src), str(closed_out)],
+                             capture_output=True, text=True, errors="replace", timeout=120, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        closed_stats = report(run.stdout + run.stderr)
+        assert int(closed_stats["locked"]) == 0
+        assert int(closed_stats["deg"]) == 0, closed_stats
+        # 闭合网格没有开放边 ⇒ 无可对拍，bchain 必须为 0（对拍不空转，也不假绿）
+        assert int(closed_stats["bopen"]) == 0 and int(closed_stats["bchain"]) == 0, closed_stats
+        assert int(closed_stats["bmiss"]) == 0, closed_stats
+        print("lod_boundary_lock: passed open=%s closed=0 bchain=%s"
+              % (stats_lock["locked"], stats_lock["bchain"]))
+
+        # R2 加固（§6.24，按需开启）：--lod-boundary-lock=triangles 把含被锁边的三角形
+        # 三个角点全部锁定 ⇒ 被锁边在每层都由构造成立。判据：同一输入下锁得更多、
+        # 最粗层三角形数不减（不为它假装有压缩率），且 bmiss 仍为 0。
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=auto",
+                              "--lod-boundary-lock=triangles", str(grid_src), str(root / "grid-lod-tri")],
+                             capture_output=True, text=True, errors="replace", timeout=300, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        tri_stats = report(run.stdout + run.stderr)
+        assert int(tri_stats["locked"]) > int(stats_lock["locked"]), (tri_stats["locked"], stats_lock["locked"])
+        assert int(tri_stats["bopen"]) == int(stats_lock["bopen"]), tri_stats["bopen"]
+        assert int(tri_stats["bmiss"]) == 0, tri_stats
+        assert int(tri_stats["tri_lowest"]) >= int(stats_lock["tri_lowest"]), tri_stats
+        print("lod_boundary_lock_triangles: passed locked=%s (edges=%s) tri_lowest=%s (edges=%s)"
+              % (tri_stats["locked"], stats_lock["locked"],
+                 tri_stats["tri_lowest"], stats_lock["tri_lowest"]))
+
+        # R2 反例（§6.24 的真实根因）：带接缝的开放网格在导出后含**零面积三角形**
+        # （同位置双顶点出现在同一个三角形里）——meshopt 会剔除它们，只被它引用的边随之消失。
+        # 这类边不是边界，不能参与边链对拍；默认（error）模式下必须能转换成功。
+        seam_v, seam_i = seam_grid_mesh(24)
+        seam_src = root / "seam_grid.gltf"
+        write_gltf(seam_src, seam_v, seam_i, 5123, 4)
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-max-depth=auto", "--lod-error=auto", "--lod-reduction=0.5",
+                              str(seam_src), str(root / "seam-lod")],
+                             capture_output=True, text=True, errors="replace", timeout=240, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        seam_stats = report(run.stdout + run.stderr)
+        assert int(seam_stats["deg"]) > 0, seam_stats          # 该输入确实含退化三角形
+        assert int(seam_stats["bmiss"]) == 0, seam_stats        # 且它们不再被当成边界缺口
+        assert int(seam_stats["bchain"]) >= 1, seam_stats       # 对拍确实跑过（不空转）
+        print("lod_degenerate_seam: passed deg=%s bopen=%s bchain=%s"
+              % (seam_stats["deg"], seam_stats["bopen"], seam_stats["bchain"]))
+
+        # 参数越界必须整体失败
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--cluster-lod",
+                              "--lod-reduction=0.9", str(grid_src), str(root / "grid-bad")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "lod_reduction must be in (0, 0.8)" in run.stderr, run.stderr
+        print("lod_bad_reduction: rejected")
+
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--lod-boundary-lock=chained",
+                              str(grid_src), str(root / "grid-bad-lock")],
+                             capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        assert run.returncode != 0 and "expected --lod-boundary-lock=triangles|edges" in run.stderr, run.stderr
+        print("lod_bad_boundary_lock: rejected")
 
         for name in ("short_view", "nonfinite"):
             src = root / (name + ".gltf")

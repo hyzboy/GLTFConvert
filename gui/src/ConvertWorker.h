@@ -5,6 +5,7 @@
 #include <QList>
 #include <atomic>
 #include "GLTFConvertCore.h"
+#include "pure/ClusterLod.h"
 
 struct TaskItem
 {
@@ -21,6 +22,18 @@ struct UIConvertOptions
     bool export_images = true;
     bool images_only = false;
     QString custom_config_file;
+
+    // Cluster LOD（默认关闭）
+    bool cluster_lod = false;
+    int lod_max_depth = pure::kLodDepthLeafOnly;    // 0 = 仅叶；-1 = 不限；>=1 = 深度上限
+    float lod_reduction = 0.5f;         // (0,0.8)
+    float lod_error = pure::kLodErrorUnset;  // >0 = 误差预算；kLodErrorAuto = 显式自动（保留全部层，无质量预算）
+    int lod_group_size = 32;            // 1..1024
+    int lod_target_triangles = 0;       // 0 = 不设置
+    int lod_min_triangles = 0;          // 0 = 构建器默认
+    bool lod_strict_target = false;
+    bool lod_boundary_check_strict = true;  // false = 边界链缺口只告警（--lod-boundary-check=warn）
+    bool lod_boundary_lock_triangles = false; // true = 连三角形角点也锁（--lod-boundary-lock=triangles）
 };
 
 class ConvertWorker : public QObject

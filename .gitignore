@@ -54,3 +54,7 @@
 /CMakeCache.txt
 /FBXConvert.dir
 /PureModel.dir
+
+# Python 校验脚本的字节码缓存
+__pycache__/
+*.pyc

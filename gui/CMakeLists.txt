@@ -28,6 +28,7 @@ add_executable(GLTFConvertQt WIN32
 target_include_directories(GLTFConvertQt PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/..   # pure/ClusterLod.h：GUI 与 CLI/核心共用同一组 LOD 哨兵值
 )
 
 target_compile_definitions(GLTFConvertQt PRIVATE
@@ -49,7 +50,9 @@ if (MSVC)
     if(USE_STATIC_CRT)
         set_property(TARGET GLTFConvertQt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     else()
-        set_property(TARGET GLTFConvertQt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL$<$<CONFIG:Debug>:Debug>")
+        # 与 vcpkg x64-windows 的动态 CRT 保持一致（原值 MultiThreadedDLL..Debug 不是合法取值，会让 configure 失败）。
+        # 注意：vcpkg 的 Qt6 只提供 Release(/MD) 运行库，GUI 建议用 RelWithDebInfo/Release 配置构建。
+        set_property(TARGET GLTFConvertQt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
     endif()
 endif()
 

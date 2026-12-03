@@ -1,6 +1,8 @@
 ﻿#include "pure/Geometry.h"
 #include "math/BoundingVolumes.h"
 #include "mini_pack_builder.h"
+#include "lod/ClusterLodValidate.h"
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -13,13 +15,16 @@ namespace pure
 #pragma pack(push,1)
     struct GeometryHeader
     {
-        uint16_t version;        // 1
+        uint16_t version;        // 3 = 当前格式（cluster 段可选，由 flags 声明）
         uint8_t  primitiveType;  // PrimitiveType as uint8_t
         uint32_t vertexCount;    // Number of vertices (prefer positions.size if available)
         uint8_t  indexStride;    // 0 if no indices, otherwise 1,2,4
         uint32_t indexCount;     // Number of indices (0 if no indices)
         uint8_t  attributeCount; // Number of attributes
         uint8_t  texCoordCount;  // Number of TEXCOORD sets (attributes with names starting with "TEXCOORD")
+        // R7：bit0 = 本文件带 cluster_* 八段（1）或不带（0）。
+        // 声明与段必须双向一致：声明 1 缺段、声明 0 却出现 cluster 段都拒绝加载。
+        uint8_t  flags;
     };
 #pragma pack(pop)
 
@@ -36,10 +41,15 @@ namespace pure
             return true;
         }
 
-        GeometryHeader make_header(const Geometry &geometry,uint8_t index_stride)
+        // 当前格式版本：R7 起只有一个版本，cluster 段是否存在由 header.flags bit0 声明。
+        constexpr uint16_t kGeometryFormatVersion = 3;
+        constexpr uint8_t kGeometryFlagHasCluster = 0x01;
+
+        GeometryHeader make_header(const Geometry &geometry,uint8_t index_stride,bool cluster_dag)
         {
             GeometryHeader h{};
-            h.version=1;
+            h.version=kGeometryFormatVersion;
+            h.flags=cluster_dag?kGeometryFlagHasCluster:0;
             h.primitiveType=static_cast<uint8_t>(geometry.primitiveType);
             // Prefer positions count if available; fallback to first attribute count; otherwise 0
             if(geometry.positions.has_value() && !geometry.positions->empty())
@@ -191,39 +201,186 @@ namespace pure
             return builder.add_entry_from_buffer("indices",geometry.indicesData->data(),static_cast<std::uint32_t>(geometry.indicesData->size()),err);
         }
 
-        bool add_meshlet_entries(MiniPackBuilder &builder, const Geometry &geometry, std::string &err)
+        // ── Cluster DAG（GeometryHeader.version 2）段写出 ──────────────────────────
+        // contract §3.1.1：全部小端、逐字段序列化，不依赖结构体内存布局；
+        // float 按位写出，terminal 组的 FLT_MAX 原样保留（读取端不得清洗）。
+        class LeBuffer
         {
-            if(!geometry.meshlets.has_value() || geometry.meshlets->descriptors.empty())
+        public:
+            void U8(uint8_t v) { m_bytes.push_back(v); }
+            void U16(uint16_t v) { U8(static_cast<uint8_t>(v & 0xFFu)); U8(static_cast<uint8_t>((v >> 8) & 0xFFu)); }
+            void U32(uint32_t v) { U16(static_cast<uint16_t>(v & 0xFFFFu)); U16(static_cast<uint16_t>((v >> 16) & 0xFFFFu)); }
+            void I32(int32_t v) { U32(static_cast<uint32_t>(v)); }
+            void F32(float v) { uint32_t u; std::memcpy(&u, &v, sizeof(u)); U32(u); }
+            void Pad(uint32_t n) { for (uint32_t i = 0; i < n; ++i) U8(0); }
+
+            const uint8_t* Data() const { return m_bytes.empty() ? nullptr : m_bytes.data(); }
+            size_t Size() const { return m_bytes.size(); }
+
+        private:
+            std::vector<uint8_t> m_bytes;
+        };
+
+        bool add_entry(MiniPackBuilder &builder, const char *name, const LeBuffer &buf, std::string &err)
+        {
+            if (buf.Size() > std::numeric_limits<uint32_t>::max())
             {
+                err = std::string("Cluster section too large: ") + name;
+                return false;
+            }
+            return builder.add_entry_from_buffer(name, buf.Data(), static_cast<uint32_t>(buf.Size()), err);
+        }
+
+        void put_bounds(LeBuffer &b, const MeshletBounds &v)
+        {
+            for (int k = 0; k < 3; ++k) b.F32(v.center[k]);
+            b.F32(v.radius);
+            for (int k = 0; k < 3; ++k) b.F32(v.cone_apex[k]);
+            for (int k = 0; k < 3; ++k) b.F32(v.cone_axis[k]);
+            b.F32(v.cone_cutoff);
+            for (int k = 0; k < 3; ++k) b.U8(static_cast<uint8_t>(v.cone_axis_s8[k]));
+            b.U8(static_cast<uint8_t>(v.cone_cutoff_s8));
+        }
+
+        void put_cluster(LeBuffer &b, const ClusterRecord &c)
+        {
+            b.U32(c.vertex_offset);
+            b.U32(c.triangle_offset);
+            b.U32(c.bounds_index);
+            b.U32(c.owner_group);
+            b.I32(c.refined_group);          // 叶：文件里写 int32 -1
+            b.U8(c.vertex_count);
+            b.U8(c.triangle_count);
+            b.U8(c.depth);
+            b.U8(c.reserved8);
+            b.U16(c.flags);
+            b.U16(c.reserved16);
+            b.U32(c.reserved32);
+        }
+
+        void put_group(LeBuffer &b, const ClusterGroupRecord &g)
+        {
+            b.I32(g.depth);
+            b.U32(g.member_offset);
+            b.U32(g.member_count);
+            b.U32(g.flags);
+            for (int k = 0; k < 3; ++k) b.F32(g.center[k]);
+            b.F32(g.radius);
+            b.F32(g.error);
+            b.U32(g.cluster_first);
+            b.U32(g.cluster_limit);
+            b.U32(g.reserved32);
+        }
+
+        bool add_cluster_entries(MiniPackBuilder &builder, const Geometry &geometry, const GeometryHeader &header, std::string &err)
+        {
+            if (!geometry.meshlets.has_value() || geometry.meshlets->descriptors.empty())
+            {
+                // 无 cluster 数据（非三角形图元或 --no-meshlet）：写当前版本 + flags=0，不写 cluster 段
                 return true;
             }
 
-            const auto &md = *geometry.meshlets;
+            const MeshletData &md = *geometry.meshlets;
 
-            // 1) meshlets (array of MeshletDescriptor, 16 bytes each)
-            const uint32_t descriptors_bytes = static_cast<uint32_t>(md.descriptors.size() * sizeof(MeshletDescriptor));
-            if(!builder.add_entry_from_buffer("meshlets", md.descriptors.data(), descriptors_bytes, err))
-                return false;
-
-            // 2) meshlet_vertices (array of uint32_t)
-            const uint32_t vertices_bytes = static_cast<uint32_t>(md.vertices.size() * sizeof(uint32_t));
-            if(!builder.add_entry_from_buffer("meshlet_vertices", md.vertices.data(), vertices_bytes, err))
-                return false;
-
-            // 3) meshlet_triangles (array of u8vec3 / 3 bytes each)
-            const uint32_t triangles_bytes = static_cast<uint32_t>(md.triangles.size() * sizeof(uint8_t));
-            if(!builder.add_entry_from_buffer("meshlet_triangles", md.triangles.data(), triangles_bytes, err))
-                return false;
-
-            // 4) meshlet_bounds (array of MeshletBounds)
-            if(!md.bounds.empty())
+            // 写出前全量校验（contract §6）；旧 meshlet 段已废止，故这里是唯一的结构闸门
+            lod::ClusterDagValidateOptions vopt;
+            if (geometry.indices.has_value() && geometry.indicesData.has_value()
+                && geometry.indices->count % 3 == 0 && geometry.indices->indexType == IndexType::U32)
             {
-                const uint32_t bounds_bytes = static_cast<uint32_t>(md.bounds.size() * sizeof(MeshletBounds));
-                if(!builder.add_entry_from_buffer("meshlet_bounds", md.bounds.data(), bounds_bytes, err))
-                    return false;
+                vopt.source_indices = reinterpret_cast<const uint32_t *>(geometry.indicesData->data());
+                vopt.source_triangle_count = geometry.indices->count / 3;
+            }
+            vopt.geometry_vertex_count = header.vertexCount;
+            std::string verr;
+            if (!lod::ValidateClusterDag(md, vopt, verr))
+            {
+                err = "Cluster DAG invalid: " + verr;
+                return false;
             }
 
-            return true;
+            uint32_t max_depth = 0;
+            for (const ClusterGroupRecord &g : md.lod_groups)
+            {
+                if (static_cast<uint32_t>(g.depth) > max_depth)
+                    max_depth = static_cast<uint32_t>(g.depth);
+            }
+
+            ClusterHeader ch{};
+            ch.magic = kClusterHeaderMagic;
+            ch.format_version = kClusterFormatVersion;
+            ch.flags = 0;                     // 阶段 B 无 BVH 段
+            ch.cluster_count = static_cast<uint32_t>(md.lod_clusters.size());
+            ch.group_count = static_cast<uint32_t>(md.lod_groups.size());
+            ch.member_total = static_cast<uint32_t>(md.lod_members.size());
+            ch.leaf_count = static_cast<uint32_t>(md.lod_leaf_ids.size());
+            ch.cluster_vertex_total = static_cast<uint32_t>(md.vertices.size());
+            ch.cluster_triangle_total = static_cast<uint32_t>(md.triangles.size() / 3);
+            ch.bvh_node_count = 0;
+            ch.bvh_root_count = 0;
+            ch.max_depth = static_cast<uint16_t>(max_depth);
+            ch.cluster_record_size = kClusterRecordSize;
+            ch.group_record_size = kClusterGroupRecordSize;
+            ch.bounds_record_size = kClusterBoundsRecordSize;
+            ch.max_cluster_vertices = kMaxClusterVertices;
+            ch.max_cluster_triangles = kMaxClusterTriangles;
+            ch.reserved0[0] = ch.reserved0[1] = ch.reserved0[2] = 0;
+
+            if (ch.cluster_count > std::numeric_limits<uint32_t>::max() / kClusterRecordSize
+                || ch.group_count > std::numeric_limits<uint32_t>::max() / kClusterGroupRecordSize)
+            {
+                err = "Cluster DAG too large to index";
+                return false;
+            }
+
+            LeBuffer hdr;
+            hdr.U32(ch.magic);
+            hdr.U16(ch.format_version);
+            hdr.U16(ch.flags);
+            hdr.U32(ch.cluster_count);
+            hdr.U32(ch.group_count);
+            hdr.U32(ch.member_total);
+            hdr.U32(ch.leaf_count);
+            hdr.U32(ch.cluster_vertex_total);
+            hdr.U32(ch.cluster_triangle_total);
+            hdr.U32(ch.bvh_node_count);
+            hdr.U32(ch.bvh_root_count);
+            hdr.U16(ch.max_depth);
+            hdr.U16(ch.cluster_record_size);
+            hdr.U16(ch.group_record_size);
+            hdr.U16(ch.bounds_record_size);
+            hdr.U16(ch.max_cluster_vertices);
+            hdr.U16(ch.max_cluster_triangles);
+            for (int i = 0; i < 3; ++i) hdr.U32(ch.reserved0[i]);
+
+            LeBuffer clusters;
+            for (const ClusterRecord &c : md.lod_clusters) put_cluster(clusters, c);
+
+            LeBuffer vertices;
+            for (uint32_t v : md.vertices) vertices.U32(v);
+
+            LeBuffer triangles;
+            for (uint8_t t : md.triangles) triangles.U8(t);
+
+            LeBuffer bounds;
+            for (const MeshletBounds &b : md.bounds) put_bounds(bounds, b);
+
+            LeBuffer groups;
+            for (const ClusterGroupRecord &g : md.lod_groups) put_group(groups, g);
+
+            LeBuffer members;
+            for (uint32_t m : md.lod_members) members.U32(m);
+
+            LeBuffer leaves;
+            for (uint32_t l : md.lod_leaf_ids) leaves.U32(l);
+
+            return add_entry(builder, "cluster_header", hdr, err)
+                && add_entry(builder, "cluster_meshlets", clusters, err)
+                && add_entry(builder, "cluster_vertices", vertices, err)
+                && add_entry(builder, "cluster_triangles", triangles, err)
+                && add_entry(builder, "cluster_bounds", bounds, err)
+                && add_entry(builder, "cluster_groups", groups, err)
+                && add_entry(builder, "cluster_members", members, err)
+                && add_entry(builder, "cluster_leaf_ids", leaves, err);
         }
 
         bool write_pack(MiniPackBuilder &builder,const std::string &filename,std::string &err)
@@ -259,7 +416,8 @@ namespace pure
             return false;
         }
 
-        GeometryHeader header=make_header(geometry,index_stride);
+        GeometryHeader header=make_header(geometry,index_stride,
+            geometry.meshlets.has_value()&&!geometry.meshlets->descriptors.empty());
 
         std::vector<std::uint8_t> attribute_meta;
         if(!build_attribute_meta(geometry,header,attribute_meta,err))
@@ -294,7 +452,7 @@ namespace pure
             std::cerr<<"Error: "<<err<<std::endl;
             return false;
         }
-        if(!add_meshlet_entries(builder,geometry,err))
+        if(!add_cluster_entries(builder,geometry,header,err))
         {
             std::cerr<<"Error: "<<err<<std::endl;
             return false;

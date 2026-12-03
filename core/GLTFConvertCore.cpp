@@ -4,10 +4,12 @@
 #include <filesystem>
 #include <string>
 #include <cstring>
+#include <cmath>
 #include <sstream>
 
 #include "gltf/import/GLTFImporter.h"
 #include "gltf/GLTFModel.h"
+#include "lod/ClusterLodBuild.h"
 #include "pure/Model.h"
 #include "TexConv.h"
 
@@ -30,11 +32,11 @@ static void EmitLog(const GLTFConvertOptions *opt, GLTFLogLevel level, const std
     else
     {
         if (level == GLTF_LOG_ERROR)
-            std::cerr << "[GLTFConvert Error] " << msg << "\n";
+            std::cerr << "[GLTFConvert Error] " << msg << std::endl;
         else if (level == GLTF_LOG_WARN)
-            std::cout << "[GLTFConvert Warn] " << msg << "\n";
+            std::cout << "[GLTFConvert Warn] " << msg << std::endl;
         else
-            std::cout << "[GLTFConvert] " << msg << "\n";
+            std::cout << "[GLTFConvert] " << msg << std::endl;
     }
 }
 
@@ -68,6 +70,86 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->normal_format    = GLTF_NORMAL_V2UN8;
     options->export_tangent   = false;
     options->build_meshlets   = true;
+
+    options->cluster_lod          = false;
+    options->lod_max_depth        = pure::kLodDepthLeafOnly;
+    options->lod_reduction        = 0.5f;
+    options->lod_error            = pure::kLodErrorUnset;
+    options->lod_group_size       = 32;
+    options->lod_target_triangles = 0;
+    options->lod_min_triangles    = 0;
+    options->lod_strict_target    = false;
+    options->lod_boundary_check_strict = true;
+    options->lod_boundary_lock_triangles = false;
+}
+
+// Cluster LOD 参数集中校验：越界一律报错，不做静默夹紧。
+static bool ValidateClusterLodOptions(const GLTFConvertOptions &options, std::string &err)
+{
+    if (options.lod_max_depth < pure::kLodDepthUnlimited)
+    {
+        err = "lod_max_depth must be -1 (unlimited), 0 (leaf only) or >= 1";
+        return false;
+    }
+    if (options.lod_group_size < 1 || options.lod_group_size > 1024)
+    {
+        err = "lod_group_size must be in [1, 1024]";
+        return false;
+    }
+    // 上限 0.8：meshoptimizer 的「停滞」判定门限是 0.85，lod_reduction 太接近 1 会让每组在 depth-0 就被判停滞，
+    // 生成不出更粗的层级（DAG 退化为单层），因此这里直接拒绝而不是静默降级。
+    if (!(options.lod_reduction > 0.0f) || !(options.lod_reduction < 0.8f))
+    {
+        err = "lod_reduction must be in (0, 0.8): values >= 0.8 leave no headroom over the 0.85 stuck threshold, so no coarser LOD levels are generated";
+        return false;
+    }
+    if (options.lod_target_triangles < 0 || options.lod_min_triangles < 0)
+    {
+        err = "lod_target_triangles / lod_min_triangles must be >= 0 (0 = unset)";
+        return false;
+    }
+    if (options.lod_min_triangles >= 124)
+    {
+        err = "lod_min_triangles must be < 124 (meshlet triangle cap)";
+        return false;
+    }
+    if (!options.cluster_lod)
+    {
+        return true; // 关闭 LOD 时其余字段仅做区间检查
+    }
+    if (!options.build_meshlets)
+    {
+        err = "cluster_lod requires meshlet generation (--cluster-lod conflicts with --no-meshlet)";
+        return false;
+    }
+    // lod_error 三态：> 0 = 显式误差预算；-2 = 显式"自动"（保留完整 DAG，不做离线裁剪，不构成质量预算）；
+    // -1 = 未设置。启用粗层（max_depth != 0）时必须显式选择其中一种，不接受"默认自动"。
+    if (options.lod_max_depth != pure::kLodDepthLeafOnly)
+    {
+        if (!(options.lod_error > 0.0f) && options.lod_error != pure::kLodErrorAuto)
+        {
+            err = options.lod_error == pure::kLodErrorUnset
+                ? "lod_error must be set when building coarser levels: pass a positive error budget or --lod-error=auto"
+                : "lod_error must be a positive finite value, or the explicit automatic mode (--lod-error=auto)";
+            return false;
+        }
+    }
+    if (options.lod_error > 0.0f && !std::isfinite(options.lod_error))
+    {
+        err = "lod_error must be finite";
+        return false;
+    }
+    if (options.lod_error != pure::kLodErrorAuto && options.lod_error != pure::kLodErrorUnset && !(options.lod_error > 0.0f))
+    {
+        err = "lod_error must be > 0, or -2 (explicit automatic mode); 0 and other negative values are not accepted";
+        return false;
+    }
+    if (options.lod_target_triangles > 0 && options.lod_min_triangles > options.lod_target_triangles)
+    {
+        err = "lod_min_triangles must not exceed lod_target_triangles";
+        return false;
+    }
+    return true;
 }
 
 bool GLTFConvert_GetTexConvInfo(bool *out_available, char *out_path, size_t max_path_len)
@@ -114,6 +196,14 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         return false;
     }
 
+    std::string option_error;
+    if (!ValidateClusterLodOptions(*options, option_error))
+    {
+        EmitLog(options, GLTF_LOG_ERROR, option_error);
+        SetError(err_buf, err_buf_len, option_error);
+        return false;
+    }
+
     std::filesystem::path outDir;
     if (options->output_dir && options->output_dir[0] != '\0')
         outDir = options->output_dir;
@@ -148,6 +238,19 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     gltf::SetExportTangent(options->export_tangent);
     gltf::SetBuildMeshlets(options->build_meshlets);
 
+    pure::ClusterLodParams lodParams;
+    lodParams.enabled = options->cluster_lod;
+    lodParams.max_depth = options->lod_max_depth;
+    lodParams.reduction = options->lod_reduction;
+    lodParams.error = options->lod_error;
+    lodParams.group_size = options->lod_group_size;
+    lodParams.target_triangles = options->lod_target_triangles;
+    lodParams.min_triangles = options->lod_min_triangles;
+    lodParams.strict_target = options->lod_strict_target;
+    lodParams.boundary_check_strict = options->lod_boundary_check_strict;
+    lodParams.boundary_lock_triangles = options->lod_boundary_lock_triangles;
+    gltf::SetClusterLodParams(lodParams);
+
     EmitProgress(options, 0.15f, "Parsing glTF");
     EmitLog(options, GLTF_LOG_INFO, "Loading model: " + inputPath.string());
 
@@ -167,6 +270,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         return false;
     }
 
+    lod::ClearBuildReports();
     EmitProgress(options, 0.45f, "Converting geometry");
     EmitLog(options, GLTF_LOG_INFO, "Converting glTF model to engine format...");
     pure::Model sm;
@@ -177,6 +281,10 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         SetError(err_buf, err_buf_len, conversion_error);
         return false;
     }
+
+    // Cluster DAG 构建摘要（未启用 Meshlet LOD 时列表为空）
+    for (const std::string &report : lod::GetBuildReports())
+        EmitLog(options, GLTF_LOG_INFO, report);
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");
