@@ -367,6 +367,8 @@ namespace
         cam.eye[0] = 1e5f;
         cam.eye[1] = 0.f;
         cam.eye[2] = 0.f;
+        cam.forward[0] = -1.f;
+        cam.forward[2] = 0.f;
         cam.scale = 1.f;
         cam.proj11 = 1.f;
         cam.viewport_height = 1000.f;
@@ -405,6 +407,26 @@ namespace
         CHECK(!err.empty());
         cam.scale = 1.f;
         CHECK_TRUE(lod::ComputeNeedsFinerCamera(md, cam, bad.needs_finer, err));
+
+        cam.eye[0] = 0.f;
+        cam.forward[0] = 0.f;
+        cam.forward[2] = -1.f;
+        cam.near_plane = 1.f;
+        cam.pixel_threshold = 1e6f;
+        md.lod_groups[0].center[0] = 0.8f;
+        md.lod_groups[0].center[2] = -1.f;
+        md.lod_groups[0].radius = 0.1f;
+        CHECK_TRUE(lod::ComputeNeedsFinerCamera(md, cam, bad.needs_finer, err));
+        CHECK_EQ(bad.needs_finer[0], 1u);
+        md.lod_groups[0].center[2] = -1.125f;
+        md.lod_groups[0].radius = 0.125f;
+        CHECK_TRUE(lod::ComputeNeedsFinerCamera(md, cam, bad.needs_finer, err));
+        CHECK_EQ(bad.needs_finer[0], 1u);
+        md.lod_groups[0].center[2] = -1.1875f;
+        CHECK_TRUE(lod::ComputeNeedsFinerCamera(md, cam, bad.needs_finer, err));
+        CHECK_EQ(bad.needs_finer[0], 0u);
+        cam.forward[2] = 0.f;
+        CHECK(!lod::ComputeNeedsFinerCamera(md, cam, bad.needs_finer, err));
     }
 
     // ── 用例 5：合法替代与逐 cluster 选择规则必须给出同一个集合（R1.3）──

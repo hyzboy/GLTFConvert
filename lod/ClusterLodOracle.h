@@ -28,6 +28,7 @@ namespace lod
     struct ClusterLodOracleCamera
     {
         float eye[3] = { 0.f, 0.f, 0.f };
+        float forward[3] = { 0.f, 0.f, 0.f };
         float scale = 1.f;            // s：局部误差球 → 世界误差球的缩放
         float proj11 = 1.f;           // projection[1][1]（内部取绝对值）
         float viewport_height = 1080.f;
@@ -61,9 +62,9 @@ namespace lod
     bool ComputeNeedsFinerUniform(const pure::MeshletData& md, float threshold,
         std::vector<uint8_t>& needs_finer, std::string& error);
 
-    // design §8.1 公式：pixel ≈ error*s*|proj11|*viewport_h / (2*d)，
-    // d = max(dist(center*s, eye) - radius*s, near)；正交去掉距离分母。
-    // 相机在误差球内或球穿越近裁剪面时保守置真。结果**不保证单调**，
+    // d = dot(center*s - eye, normalize(forward)) - radius*s；
+    // d <= near 时保守细化，否则透视除以 d，正交不除距离。
+    // 结果**不保证单调**，
     // 需 MonotoneClosure 后才可用于良构 cut。相机无效时返回 false。
     bool ComputeNeedsFinerCamera(const pure::MeshletData& md, const ClusterLodOracleCamera& cam,
         std::vector<uint8_t>& needs_finer, std::string& error);

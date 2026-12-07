@@ -243,9 +243,13 @@ namespace lod
             return false;
         for (int k = 0; k < 3; ++k)
         {
-            if (!std::isfinite(eye[k]))
+            if (!std::isfinite(eye[k]) || !std::isfinite(forward[k]))
                 return false;
         }
+        const double length_sq = double(forward[0]) * forward[0] + double(forward[1]) * forward[1]
+                               + double(forward[2]) * forward[2];
+        if (!std::isfinite(length_sq) || std::fabs(length_sq - 1.0) > 1e-4)
+            return false;
         return true;
     }
 
@@ -308,22 +312,44 @@ namespace lod
             }
 
             const double r_world = double(grp.radius) * s;
+            const double e_world = double(grp.error) * s;
             double dx = double(grp.center[0]) * s - double(cam.eye[0]);
             double dy = double(grp.center[1]) * s - double(cam.eye[1]);
             double dz = double(grp.center[2]) * s - double(cam.eye[2]);
-            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double forward_length = std::sqrt(double(cam.forward[0]) * cam.forward[0]
+                                                  + double(cam.forward[1]) * cam.forward[1]
+                                                  + double(cam.forward[2]) * cam.forward[2]);
+            const double depth = (dx * cam.forward[0] + dy * cam.forward[1] + dz * cam.forward[2])
+                               / forward_length;
+            const double guard = 1.9073486328125e-6 * (1.0
+                + std::fabs(double(grp.center[0]) * s) + std::fabs(double(grp.center[1]) * s)
+                + std::fabs(double(grp.center[2]) * s) + std::fabs(double(cam.eye[0]))
+                + std::fabs(double(cam.eye[1])) + std::fabs(double(cam.eye[2]))
+                + r_world + double(cam.near_plane));
+            const double nearest_depth = depth - r_world;
+            const double near_limit = double(cam.near_plane) + guard;
+            if (!std::isfinite(depth) || !std::isfinite(r_world)
+                || !std::isfinite(e_world) || !std::isfinite(guard)
+                || !std::isfinite(nearest_depth) || !std::isfinite(near_limit))
+            {
+                error = "oracle: 非有限世界空间深度或半径";
+                return false;
+            }
 
-            // 相机在误差球内 / 球穿越近裁剪面：保守细化（design §8.1）
-            if (dist <= r_world + double(cam.near_plane))
+            if (nearest_depth <= near_limit)
             {
                 needs_finer[g] = 1u;
                 continue;
             }
 
-            const double e_world = double(grp.error) * s;
             const double pixel = cam.ortho
                 ? e_world * px
-                : e_world * px / (dist - r_world);
+                : e_world * px / nearest_depth;
+            if (!std::isfinite(pixel))
+            {
+                error = "oracle: 非有限像素误差";
+                return false;
+            }
             needs_finer[g] = (pixel > thr) ? 1u : 0u;
         }
         return true;
@@ -569,6 +595,7 @@ namespace lod
         // 相机口径：远观（应落到最粗）、贴脸（应回到叶子集）、球内（保守细化）
         const double tri_leaf = have_coarsest && coarsest.tri_leaf ? static_cast<double>(coarsest.tri_leaf) : 1.0;
         ClusterLodOracleCamera cam;
+        cam.forward[2] = -1.f;
         for (int k = 0; k < 3; ++k)
             cam.eye[k] = 0.f;
         cam.scale = 1.f;
