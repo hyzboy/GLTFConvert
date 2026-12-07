@@ -125,6 +125,8 @@ def verify_cluster_dag(entries, vertex_count, expected):
     assert h["max_cluster_vertices"] == 64
     assert h["max_cluster_triangles"] == 124
     assert h["reserved"] == (0, 0, 0)
+    # 契约 §3.2：flags 只有 bit0（有 BVH 段），其余保留位必须为 0
+    assert (h["flags"] & ~1) == 0, f"cluster_header.flags 含未定义位: {h['flags']}"
     assert (h["flags"] & 1) == ((h["bvh_node_count"] > 0) or (h["bvh_root_count"] > 0))
 
     clus_raw, vert_raw, tri_raw = (entries["cluster_meshlets"],
