@@ -1,9 +1,10 @@
 # check/ —— GLTFConvert 变换链检查
 
-`verify_meshlets.py` 检查 glTF 转换后的 Geometry v4 GPU-Native Cluster 七段
-（`cluster_metas` / `cluster_descriptors` / `cluster_bounds` / `cluster_groups` /
-`cluster_members` / `cluster_vertices` / `cluster_triangles`）及重建三角形，覆盖有/无索引、
-不同索引宽度、条带/扇形、点线和非法输入。运行
+`verify_meshlets.py` 检查 glTF 转换后的 Geometry v5 GPU-Native Cluster 布局：
+Standard 模式为 `cluster_metas` / `cluster_descriptors` / `cluster_bounds` / `cluster_groups` /
+`cluster_members` / `cluster_vertices` / `cluster_triangles`；DGF 模式（`--dgf`，1 Cluster = 1 个 128B 块）
+改为 `cluster_dgf_blocks` 并禁止 `cluster_triangles`，同时校验块头（`format_version=3`、`flags bit0=DGF`）
+与重建三角形，覆盖有/无索引、不同索引宽度、条带/扇形、点线和非法输入。运行
 `cmake --build build --config Debug --target GLTFConvertMeshletCheck`。
 条带和扇形在启用 Meshlet 时转换为三角形列表；不支持的 LineLoop 显式报错。
 
