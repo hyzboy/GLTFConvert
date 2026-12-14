@@ -41,8 +41,8 @@ namespace pure
             return true;
         }
 
-        // 当前格式版本：R7 起只有一个版本，cluster 段是否存在由 header.flags bit0 声明。
-        constexpr uint16_t kGeometryFormatVersion = 3;
+        // 当前格式版本 v4：GPU-Native 7 段 Cluster 布局（叶前置、局部偏移、行宽 16/32/48）。
+        constexpr uint16_t kGeometryFormatVersion = 4;
         constexpr uint8_t kGeometryFlagHasCluster = 0x01;
 
         GeometryHeader make_header(const Geometry &geometry,uint8_t index_stride,bool cluster_dag)
@@ -280,9 +280,9 @@ namespace pure
                 return true;
             }
 
-            const MeshletData &md = *geometry.meshlets;
+            const MeshletData &src = *geometry.meshlets;
 
-            // 写出前全量校验（contract §6）；旧 meshlet 段已废止，故这里是唯一的结构闸门
+            // 写出前全量结构校验（contract §6）；此后仅做语义等价的 ID 重排与 GPU-Native 序列化。
             lod::ClusterDagValidateOptions vopt;
             if (geometry.indices.has_value() && geometry.indicesData.has_value()
                 && geometry.indices->count % 3 == 0 && geometry.indices->indexType == IndexType::U32)
@@ -292,15 +292,81 @@ namespace pure
             }
             vopt.geometry_vertex_count = header.vertexCount;
             std::string verr;
-            if (!lod::ValidateClusterDag(md, vopt, verr))
+            if (!lod::ValidateClusterDag(src, vopt, verr))
             {
                 err = "Cluster DAG invalid: " + verr;
                 return false;
             }
 
-            uint32_t max_depth = 0;
-            for (const ClusterGroupRecord &g : md.lod_groups)
+            const uint32_t cluster_count = static_cast<uint32_t>(src.lod_clusters.size());
+            const uint32_t group_count = static_cast<uint32_t>(src.lod_groups.size());
+            const uint32_t member_total = static_cast<uint32_t>(src.lod_members.size());
+            const uint32_t vertex_total = static_cast<uint32_t>(src.vertices.size());
+            const uint32_t triangle_total = static_cast<uint32_t>(src.triangles.size() / 3u);
+
+            // ── 叶子前置稳定重排：[0, leaf_count) 为全部 refined_group == -1 的 cluster ──
+            std::vector<uint32_t> order;
+            order.reserve(cluster_count);
+            uint32_t leaf_count = 0;
+            for (uint32_t i = 0; i < cluster_count; ++i)
             {
+                if (src.lod_clusters[i].refined_group == pure::kClusterGroupNoneFile)
+                {
+                    order.push_back(i);
+                    ++leaf_count;
+                }
+            }
+            if (leaf_count == 0)
+            {
+                err = "Cluster DAG has no leaf clusters";
+                return false;
+            }
+            for (uint32_t i = 0; i < cluster_count; ++i)
+            {
+                if (src.lod_clusters[i].refined_group != pure::kClusterGroupNoneFile)
+                    order.push_back(i);
+            }
+
+            std::vector<uint32_t> remap(cluster_count, 0u);
+            for (uint32_t ni = 0; ni < cluster_count; ++ni)
+                remap[order[ni]] = ni;
+
+            std::vector<ClusterRecord> clusters(cluster_count);
+            std::vector<MeshletBounds> bounds(cluster_count);
+            for (uint32_t ni = 0; ni < cluster_count; ++ni)
+            {
+                const ClusterRecord &old_c = src.lod_clusters[order[ni]];
+                if (old_c.bounds_index >= src.bounds.size())
+                {
+                    err = "Cluster DAG bounds_index out of range";
+                    return false;
+                }
+                clusters[ni] = old_c;
+                // GPU-Native：bounds_index 为几何内 0 基局部下标（= 重排后的 cluster 下标）。
+                clusters[ni].bounds_index = ni;
+                bounds[ni] = src.bounds[old_c.bounds_index];
+            }
+
+            std::vector<uint32_t> members(member_total);
+            for (uint32_t k = 0; k < member_total; ++k)
+            {
+                const uint32_t old_id = src.lod_members[k];
+                if (old_id >= cluster_count)
+                {
+                    err = "Cluster DAG member cluster index out of range";
+                    return false;
+                }
+                members[k] = remap[old_id];
+            }
+
+            uint32_t max_depth = 0;
+            for (const ClusterGroupRecord &g : src.lod_groups)
+            {
+                if (g.depth < 0)
+                {
+                    err = "Cluster DAG group depth negative";
+                    return false;
+                }
                 if (static_cast<uint32_t>(g.depth) > max_depth)
                     max_depth = static_cast<uint32_t>(g.depth);
             }
@@ -308,79 +374,125 @@ namespace pure
             ClusterHeader ch{};
             ch.magic = kClusterHeaderMagic;
             ch.format_version = kClusterFormatVersion;
-            ch.flags = 0;                     // 阶段 B 无 BVH 段
-            ch.cluster_count = static_cast<uint32_t>(md.lod_clusters.size());
-            ch.group_count = static_cast<uint32_t>(md.lod_groups.size());
-            ch.member_total = static_cast<uint32_t>(md.lod_members.size());
-            ch.leaf_count = static_cast<uint32_t>(md.lod_leaf_ids.size());
-            ch.cluster_vertex_total = static_cast<uint32_t>(md.vertices.size());
-            ch.cluster_triangle_total = static_cast<uint32_t>(md.triangles.size() / 3);
+            ch.flags = 0;
+            ch.cluster_count = cluster_count;
+            ch.group_count = group_count;
+            ch.member_total = member_total;
+            ch.leaf_count = leaf_count;
+            ch.cluster_vertex_total = vertex_total;
+            ch.cluster_triangle_total = triangle_total;
             ch.bvh_node_count = 0;
             ch.bvh_root_count = 0;
             ch.max_depth = static_cast<uint16_t>(max_depth);
-            ch.cluster_record_size = kClusterRecordSize;
-            ch.group_record_size = kClusterGroupRecordSize;
-            ch.bounds_record_size = kClusterBoundsRecordSize;
+            // GPU-Native 段行宽：descriptor 16B / group 48B / bounds 32B。
+            ch.cluster_record_size = 16u;
+            ch.group_record_size = 48u;
+            ch.bounds_record_size = 32u;
             ch.max_cluster_vertices = kMaxClusterVertices;
             ch.max_cluster_triangles = kMaxClusterTriangles;
             ch.reserved0[0] = ch.reserved0[1] = ch.reserved0[2] = 0;
 
-            if (ch.cluster_count > std::numeric_limits<uint32_t>::max() / kClusterRecordSize
-                || ch.group_count > std::numeric_limits<uint32_t>::max() / kClusterGroupRecordSize)
+            LeBuffer hdrBuf;
+            hdrBuf.U32(ch.magic);
+            hdrBuf.U16(ch.format_version);
+            hdrBuf.U16(ch.flags);
+            hdrBuf.U32(ch.cluster_count);
+            hdrBuf.U32(ch.group_count);
+            hdrBuf.U32(ch.member_total);
+            hdrBuf.U32(ch.leaf_count);
+            hdrBuf.U32(ch.cluster_vertex_total);
+            hdrBuf.U32(ch.cluster_triangle_total);
+            hdrBuf.U32(ch.bvh_node_count);
+            hdrBuf.U32(ch.bvh_root_count);
+            hdrBuf.U16(ch.max_depth);
+            hdrBuf.U16(ch.cluster_record_size);
+            hdrBuf.U16(ch.group_record_size);
+            hdrBuf.U16(ch.bounds_record_size);
+            hdrBuf.U16(ch.max_cluster_vertices);
+            hdrBuf.U16(ch.max_cluster_triangles);
+            for (int i = 0; i < 3; ++i) hdrBuf.U32(ch.reserved0[i]);
+
+            // cluster_metas: ClusterMetaRow[cluster_count]（16B，与 GPU ABI 同布局）
+            LeBuffer metas;
+            for (uint32_t i = 0; i < cluster_count; ++i)
             {
-                err = "Cluster DAG too large to index";
-                return false;
+                const ClusterRecord &c = clusters[i];
+                metas.U32(c.owner_group);
+                metas.U32(c.refined_group == pure::kClusterGroupNoneFile
+                              ? 0xFFFFFFFFu
+                              : static_cast<uint32_t>(c.refined_group));
+                metas.U32((static_cast<uint32_t>(c.depth) & 0xFFu)
+                          | ((static_cast<uint32_t>(c.flags) & 0xFFu) << 8u));
+                metas.U32(0u);
             }
 
-            LeBuffer hdr;
-            hdr.U32(ch.magic);
-            hdr.U16(ch.format_version);
-            hdr.U16(ch.flags);
-            hdr.U32(ch.cluster_count);
-            hdr.U32(ch.group_count);
-            hdr.U32(ch.member_total);
-            hdr.U32(ch.leaf_count);
-            hdr.U32(ch.cluster_vertex_total);
-            hdr.U32(ch.cluster_triangle_total);
-            hdr.U32(ch.bvh_node_count);
-            hdr.U32(ch.bvh_root_count);
-            hdr.U16(ch.max_depth);
-            hdr.U16(ch.cluster_record_size);
-            hdr.U16(ch.group_record_size);
-            hdr.U16(ch.bounds_record_size);
-            hdr.U16(ch.max_cluster_vertices);
-            hdr.U16(ch.max_cluster_triangles);
-            for (int i = 0; i < 3; ++i) hdr.U32(ch.reserved0[i]);
+            // cluster_descriptors: MeshletDescriptorRow[cluster_count]（16B，几何内 0 基局部偏移）
+            LeBuffer descriptors;
+            for (uint32_t i = 0; i < cluster_count; ++i)
+            {
+                const ClusterRecord &c = clusters[i];
+                descriptors.U32(c.vertex_offset);
+                descriptors.U32(c.triangle_offset);
+                descriptors.U32(c.bounds_index);
+                descriptors.U32(static_cast<uint32_t>(c.vertex_count)
+                                | (static_cast<uint32_t>(c.triangle_count) << 8u));
+            }
 
-            LeBuffer clusters;
-            for (const ClusterRecord &c : md.lod_clusters) put_cluster(clusters, c);
+            // cluster_bounds: MeshletBoundsRow[cluster_count]（32B，离线完成压缩编码）
+            LeBuffer boundsBuf;
+            for (uint32_t i = 0; i < cluster_count; ++i)
+            {
+                const MeshletBounds &b = bounds[i];
+                for (int k = 0; k < 3; ++k) boundsBuf.F32(b.center[k]);
+                boundsBuf.F32(b.radius);
+                for (int k = 0; k < 3; ++k) boundsBuf.F32(b.cone_apex[k]);
+                const uint32_t packed =
+                    (uint32_t(static_cast<uint8_t>(b.cone_axis_s8[0])))
+                    | (uint32_t(static_cast<uint8_t>(b.cone_axis_s8[1])) << 8u)
+                    | (uint32_t(static_cast<uint8_t>(b.cone_axis_s8[2])) << 16u)
+                    | (uint32_t(static_cast<uint8_t>(b.cone_cutoff_s8)) << 24u);
+                boundsBuf.U32(packed);
+            }
 
-            LeBuffer vertices;
-            for (uint32_t v : md.vertices) vertices.U32(v);
-
-            LeBuffer triangles;
-            for (uint8_t t : md.triangles) triangles.U8(t);
-
-            LeBuffer bounds;
-            for (const MeshletBounds &b : md.bounds) put_bounds(bounds, b);
-
+            // cluster_groups: ClusterGroupRow[group_count]（48B）
             LeBuffer groups;
-            for (const ClusterGroupRecord &g : md.lod_groups) put_group(groups, g);
+            for (const ClusterGroupRecord &g : src.lod_groups)
+            {
+                for (int k = 0; k < 3; ++k) groups.F32(g.center[k]);
+                groups.F32(g.radius);
+                groups.F32(g.error);
+                groups.F32(0.0f);
+                groups.F32(0.0f);
+                groups.F32(0.0f);
+                groups.I32(g.depth);
+                groups.U32(g.member_offset);
+                groups.U32(g.member_count);
+                groups.U32(g.flags);
+            }
 
-            LeBuffer members;
-            for (uint32_t m : md.lod_members) members.U32(m);
+            LeBuffer memberBuf;
+            for (uint32_t m : members) memberBuf.U32(m);
 
-            LeBuffer leaves;
-            for (uint32_t l : md.lod_leaf_ids) leaves.U32(l);
+            LeBuffer vertexBuf;
+            for (uint32_t v : src.vertices) vertexBuf.U32(v);
 
-            return add_entry(builder, "cluster_header", hdr, err)
-                && add_entry(builder, "cluster_meshlets", clusters, err)
-                && add_entry(builder, "cluster_vertices", vertices, err)
-                && add_entry(builder, "cluster_triangles", triangles, err)
-                && add_entry(builder, "cluster_bounds", bounds, err)
+            LeBuffer triangleBuf;
+            for (uint32_t t = 0; t < triangle_total; ++t)
+            {
+                const uint32_t b0 = static_cast<uint8_t>(src.triangles[t * 3u + 0u]);
+                const uint32_t b1 = static_cast<uint8_t>(src.triangles[t * 3u + 1u]);
+                const uint32_t b2 = static_cast<uint8_t>(src.triangles[t * 3u + 2u]);
+                triangleBuf.U32(b0 | (b1 << 8u) | (b2 << 16u));
+            }
+
+            return add_entry(builder, "cluster_header", hdrBuf, err)
+                && add_entry(builder, "cluster_metas", metas, err)
+                && add_entry(builder, "cluster_descriptors", descriptors, err)
+                && add_entry(builder, "cluster_bounds", boundsBuf, err)
                 && add_entry(builder, "cluster_groups", groups, err)
-                && add_entry(builder, "cluster_members", members, err)
-                && add_entry(builder, "cluster_leaf_ids", leaves, err);
+                && add_entry(builder, "cluster_members", memberBuf, err)
+                && add_entry(builder, "cluster_vertices", vertexBuf, err)
+                && add_entry(builder, "cluster_triangles", triangleBuf, err);
         }
 
         bool write_pack(MiniPackBuilder &builder,const std::string &filename,std::string &err)

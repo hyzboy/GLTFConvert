@@ -10,7 +10,7 @@
 namespace pure
 {
     inline constexpr uint32_t kClusterHeaderMagic = 0x444F4C43u; // 内存字节序 'C','L','O','D'
-    inline constexpr uint16_t kClusterFormatVersion = 1u;
+    inline constexpr uint16_t kClusterFormatVersion = 2u; // v4 GPU-Native 导出
     inline constexpr uint16_t kClusterHeaderSize = 64u;
     inline constexpr uint16_t kClusterRecordSize = 32u;
     inline constexpr uint16_t kClusterGroupRecordSize = 48u;
