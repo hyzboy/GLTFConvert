@@ -52,6 +52,61 @@ endif()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
+# ── AMD DGF-SDK（3rdpty/DGF-SDK）──
+# 只编译 DGFLib + DGFBaker；不 add_subdirectory(DGF-SDK) 以避免其 external/meshoptimizer
+# 与 GLTFConvert 自用的 meshoptimizer target 重名，也不构建 samples/DGFTester。
+set(ULRE_DGF_SDK_DIR "" CACHE PATH "DGF-SDK root directory used by GLTFConvert")
+if(NOT ULRE_DGF_SDK_DIR)
+    if(ULRE_3RDPTY_ROOT_PATH AND EXISTS "${ULRE_3RDPTY_ROOT_PATH}/DGF-SDK/DGFLib/DGF.cpp")
+        set(ULRE_DGF_SDK_DIR "${ULRE_3RDPTY_ROOT_PATH}/DGF-SDK")
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../3rdpty/DGF-SDK/DGFLib/DGF.cpp")
+        set(ULRE_DGF_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../3rdpty/DGF-SDK")
+    endif()
+endif()
+if(NOT EXISTS "${ULRE_DGF_SDK_DIR}/DGFLib/DGF.cpp")
+    message(FATAL_ERROR "DGF-SDK not found at ULRE_DGF_SDK_DIR='${ULRE_DGF_SDK_DIR}'. Set -DULRE_DGF_SDK_DIR=... to the 3rdpty/DGF-SDK checkout.")
+endif()
+message(STATUS "Using DGF-SDK: ${ULRE_DGF_SDK_DIR}")
+
+add_library(DGFLib STATIC
+    "${ULRE_DGF_SDK_DIR}/DGFLib/DGF.h"
+    "${ULRE_DGF_SDK_DIR}/DGFLib/DGF.cpp"
+)
+target_include_directories(DGFLib PUBLIC "${ULRE_DGF_SDK_DIR}/DGFLib")
+set_target_properties(DGFLib PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+add_library(DGFBaker STATIC
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/include/DGFBaker.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/include/DGFS.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/Utils.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/ClusterBuilder.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/ClusterBuilder.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/Cluster.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/Quantization.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/Quantization.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/QuantizationTest.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/HPG24BlockPacker.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/HPG24BlockPacker.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/DebugOutput.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/DebugOutput.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/AdjacencyGraph.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/StripGeneration.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/StripGeneration.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/MaterialCompression.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/DGFBaker.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/SAHBlockPacker.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/SAHBlockPacker.cpp"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/SIMD.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/Threading.h"
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/source/DGFS.cpp"
+)
+target_include_directories(DGFBaker PUBLIC
+    "${ULRE_DGF_SDK_DIR}/DGFBaker/include"
+    "${ULRE_DGF_SDK_DIR}/DGFLib"
+)
+target_link_libraries(DGFBaker PUBLIC DGFLib)
+set_target_properties(DGFBaker PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
 set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
 set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
 set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
@@ -272,6 +327,7 @@ target_link_libraries(GLTFConvertCore PRIVATE
     nlohmann_json::nlohmann_json
     meshoptimizer
     minipack_writer
+    DGFBaker
 )
 
 add_executable(GLTFConvert
@@ -369,6 +425,8 @@ if (MSVC)
         set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        set_property(TARGET DGFLib PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        set_property(TARGET DGFBaker PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     else()
         # 必须与 vcpkg x64-windows 三元组（动态 CRT）一致，否则 fastgltf 分配的对象
         # 会被本模块的静态 CRT 堆释放，触发 mismatched-free 断言（Debug 弹框、Release 静默损坏）。
@@ -380,6 +438,8 @@ if (MSVC)
         set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        set_property(TARGET DGFLib PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        set_property(TARGET DGFBaker PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
     endif()
 endif()
 
