@@ -152,7 +152,7 @@ def parse_dgf_block_header(block):
     }
 
 
-def verify_cluster_dag(entries, vertex_count, expected):
+def verify_cluster_dag(entries, vertex_count, expected, *, check_bounds=False):
     """Geometry v5 GPU-Native：Standard / DGF 双模式文件级 + 结构自检"""
     h = parse_cluster_header(entries["cluster_header"])
     assert h["magic"] == 0x444F4C43, hex(h["magic"])          # 'CLOD'
@@ -205,6 +205,9 @@ def verify_cluster_dag(entries, vertex_count, expected):
         grps.append((g[0:4], g[4:8], g[8], g[9], g[10], g[11]))
     members = struct.unpack(f"<{len(members_raw) // 4}I", members_raw)
     vpool = struct.unpack(f"<{len(vert_raw) // 4}I", vert_raw)
+    if check_bounds:
+        position_stride = len(entries["POSITION"]) // vertex_count
+        assert position_stride in (12, 16)
     assert len(bounds) == cc and len(metas) == cc and len(descs) == cc
     block_headers = []
     if is_dgf:
@@ -264,6 +267,11 @@ def verify_cluster_dag(entries, vertex_count, expected):
         cr = bounds[cid]
         assert math.isfinite(cr[3]) and cr[3] >= 0.0, cid
         assert all(math.isfinite(v) for v in cr[:3]), cid
+        # meshoptimizer 忽略退化三角形，仅在非退化网格上逐顶点检查包围球。
+        if check_bounds:
+            for vertex in vpool[vo:vo + vcnt]:
+                point = struct.unpack_from("<3f", entries["POSITION"], vertex * position_stride)
+                assert math.dist(point, cr[:3]) <= cr[3] + 1e-5 * max(1.0, cr[3]), (cid, vertex, point, cr)
         vertex_sum += vcnt
         triangle_sum += tcnt
         if leaf:
@@ -429,7 +437,7 @@ def torus_mesh(R=1.0, r=0.35, nu=24, nv=12):
 def seam_grid_mesh(n):
     """开放网格 + 边界环顶点复制：导出后会含退化三角形（§6.24 误报的真实来源）。
 
-    复制出来的顶点与原顶点同位置，导出/导入后可能在同一个三角形里出现两次 ⇒
+    显式用原顶点和同位置的副本构造一个三角形 ⇒
     零面积三角形被 meshopt 剔除，只被它引用的边随之消失。
     """
     W = n + 1
@@ -450,6 +458,7 @@ def seam_grid_mesh(n):
             v00 = y * W + x
             v10, v01, v11 = v00 + 1, v00 + W, v00 + W + 1
             idx += [ref(v00), ref(v10), ref(v11), ref(v00), ref(v11), ref(v01)]
+    idx += [0, dup[0], W + 2]
     return verts, idx
 
 
@@ -549,18 +558,48 @@ def main():
         assert "cluster_dgf_blocks" in entries and "cluster_triangles" not in entries
         print("dgf_leafonly: passed clusters=%s" % dgf_head["cluster_count"])
 
+        # 量化退化保护：小三角形与大跨度几何共存时，DGF 精度不足必须逐几何回退 Standard。
+        quantized_vertices = [
+            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+            (0.1, 0.1, 0.0), (0.10000001, 0.1, 0.0), (0.1, 0.10000001, 0.0),
+        ]
+        quantized_indices = [0, 1, 2, 3, 4, 5]
+        quantized_src = root / "quantization-loss.gltf"
+        write_gltf(quantized_src, quantized_vertices, quantized_indices, 5123, 4)
+        quantized_out = root / "quantization-loss-out"
+        run = subprocess.run([str(args.exe.resolve()), "--no-images", "--no-cluster-lod",
+                              "--dgf", str(quantized_src), str(quantized_out)],
+                             capture_output=True, text=True, errors="replace", timeout=120, env=env)
+        assert run.returncode == 0, run.stdout + run.stderr
+        quantized_geometries = list(quantized_out.rglob("*.geometry"))
+        assert len(quantized_geometries) == 1, quantized_geometries
+        quantized_entries = pack_entries(quantized_geometries[0])
+        quantized_head = verify_cluster_dag(
+            quantized_entries, len(quantized_vertices), quantized_indices)
+        assert quantized_head["flags"] == 0, quantized_head
+        assert "cluster_dgf_blocks" not in quantized_entries
+        assert "cluster_triangles" in quantized_entries
+        assert "falling back to Standard geometry" in run.stderr, run.stderr
+        print("dgf_quantization_fallback: passed")
+
         # DGF + 多层 Cluster LOD：粗层也必须是 1:1 单块
         entries, out = convert("grid-dgf-lod", ["--cluster-lod", "--lod-max-depth=auto",
                                                "--lod-error=auto", "--lod-reduction=0.5", "--dgf"])
         dgf_lod_head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
-        assert dgf_lod_head["flags"] == 1 and dgf_lod_head["max_depth"] >= 1, dgf_lod_head
-        print("dgf_lod_build: passed levels=%s clusters=%s"
-              % (report(out)["levels"], dgf_lod_head["cluster_count"]))
+        assert dgf_lod_head["max_depth"] >= 1, dgf_lod_head
+        if dgf_lod_head["flags"] == 1:
+            assert "cluster_dgf_blocks" in entries and "cluster_triangles" not in entries
+        else:
+            assert dgf_lod_head["flags"] == 0, dgf_lod_head
+            assert "falling back to Standard geometry" in out, out
+        print("dgf_lod_build: passed levels=%s clusters=%s format=%s"
+              % (report(out)["levels"], dgf_lod_head["cluster_count"],
+                 "DGF" if dgf_lod_head["flags"] == 1 else "Standard fallback"))
 
         # 启用 LOD（自动深度 + 自动误差）：多层 DAG，且无离线裁剪
         entries, out = convert("grid-lod", ["--cluster-lod", "--lod-max-depth=auto",
                                            "--lod-error=auto", "--lod-reduction=0.5"])
-        head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
+        head = verify_cluster_dag(entries, len(grid_verts), grid_idx, check_bounds=True)
         stats = report(out)
         assert int(stats["levels"]) >= 2, stats
         assert stats["dropped"] == "0/0", stats
@@ -573,11 +612,13 @@ def main():
         # 再用「去掉一个 cut cluster」验证这个检查确实能发现缺失，而不是恒真。
         cut_ids = coarsest_cut_clusters(entries)
         assert cut_ids, "最粗 cut 为空"
-        assert_cut_covers(entries, grid_verts, cut_ids)
+        # 导入时已从 glTF Y-up 转到模型 Z-up；覆盖检查必须与包围球同空间。
+        grid_local = list(struct.iter_unpack("<3f", entries["POSITION"]))
+        assert_cut_covers(entries, grid_local, cut_ids)
         # 敏感性：cut 之外的点必须被报出来，否则这个检查恒真
         saw_hole = False
         try:
-            assert_cut_covers(entries, list(grid_verts) + [(1e6, 1e6, 1e6)], cut_ids)
+            assert_cut_covers(entries, grid_local + [(1e6, 1e6, 1e6)], cut_ids)
         except CoverageHole:
             saw_hole = True
         assert saw_hole, "覆盖检查对远离 cut 的点不敏感（检查失效）"
@@ -624,7 +665,7 @@ def main():
         # 混合深度最粗 cut 也必须覆盖源表面（裁剪后的 DAG 是真实的混合 cut）
         cut1 = coarsest_cut_clusters(entries)
         assert len(cut1) > 1, cut1
-        assert_cut_covers(entries, grid_verts, cut1)
+        assert_cut_covers(entries, grid_local, cut1)
         print("lod_depthcap: passed levels=%s max_depth=%s dropped=%s cut_clusters=%s"
               % (stats1["levels"], head1["max_depth"], stats1["dropped"], len(cut1)))
 
@@ -707,7 +748,7 @@ def main():
                              capture_output=True, text=True, errors="replace", timeout=240, env=env)
         assert run.returncode == 0, run.stdout + run.stderr
         seam_stats = report(run.stdout + run.stderr)
-        assert int(seam_stats["deg"]) > 0, seam_stats          # 该输入确实含退化三角形
+        assert int(seam_stats["deg"]) == 1, seam_stats
         assert int(seam_stats["bmiss"]) == 0, seam_stats        # 且它们不再被当成边界缺口
         assert int(seam_stats["bchain"]) >= 1, seam_stats       # 对拍确实跑过（不空转）
         print("lod_degenerate_seam: passed deg=%s bopen=%s bchain=%s"

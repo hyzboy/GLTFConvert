@@ -26,6 +26,7 @@ namespace lod
         struct BuildState
         {
             const float* positions = nullptr;
+            uint32_t position_stride = 0;
             uint32_t vertex_count = 0;
             const pure::ClusterLodParams* params = nullptr;
             pure::MeshletData* md = nullptr;
@@ -410,7 +411,7 @@ namespace lod
                 cr.reserved32 = 0;
 
                 meshopt_Bounds b = meshopt_computeMeshletBounds(st.local_vertices.data(), st.local_triangles.data(),
-                    triangle_count, st.positions, st.vertex_count, sizeof(float) * 3);
+                    triangle_count, st.positions, st.vertex_count, st.position_stride);
 
                 pure::MeshletBounds mb{};
                 mb.center[0] = b.center[0];
@@ -920,7 +921,7 @@ namespace lod
         }
     } // namespace
 
-    bool BuildClusterDag(const float* positions, uint32_t vertex_count,
+    bool BuildClusterDag(const float* positions, uint32_t vertex_count, uint32_t position_stride,
         const uint32_t* indices, uint32_t triangle_count,
         const std::vector<GeometryAttribute>* attributes,
         const pure::ClusterLodParams& params,
@@ -934,7 +935,8 @@ namespace lod
             error = "BuildClusterDag requires enabled params";
             return false;
         }
-        if (!positions || vertex_count == 0 || !indices || triangle_count == 0)
+        if (!positions || vertex_count == 0 || !indices || triangle_count == 0
+            || position_stride < 3 * sizeof(float) || position_stride > 256 || position_stride % sizeof(float) != 0)
         {
             error = "invalid geometry input for cluster LOD";
             return false;
@@ -975,6 +977,8 @@ namespace lod
 
         BuildState st;
         st.positions = positions;
+        st.position_stride = position_stride;
+        const size_t position_step = position_stride / sizeof(float);
         st.vertex_count = vertex_count;
         st.params = &clamped;
         st.md = &md;
@@ -994,7 +998,7 @@ namespace lod
             {
                 for (int a = 0; a < 3; ++a)
                 {
-                    const float x = positions[v * 3 + a];
+                    const float x = positions[v * position_step + a];
                     if (!std::isfinite(x))
                         continue;
                     lo[a] = std::min(lo[a], x);
@@ -1030,7 +1034,7 @@ namespace lod
         mesh.index_count = triangle_count * 3;
         mesh.vertex_count = vertex_count;
         mesh.vertex_positions = positions;
-        mesh.vertex_positions_stride = sizeof(float) * 3;
+        mesh.vertex_positions_stride = position_stride;
         mesh.vertex_attributes = decoded.empty() ? nullptr : decoded.data();
         mesh.vertex_attributes_stride = stats.attr_components ? sizeof(float) * stats.attr_components : 0;
 
@@ -1048,7 +1052,7 @@ namespace lod
             // 规范顶点（canonical）比较，否则「同位置双顶点之间那条退化边消失」会被误判为断裂。
             st.position_remap.assign(vertex_count, 0u);
             if (vertex_count > 0)
-                meshopt_generatePositionRemap(st.position_remap.data(), positions, vertex_count, sizeof(float) * 3);
+                meshopt_generatePositionRemap(st.position_remap.data(), positions, vertex_count, position_stride);
 
             std::vector<uint32_t> edge_keys;
             edge_keys.reserve(size_t(triangle_count) * 3u);
@@ -1308,7 +1312,7 @@ namespace lod
                         {
                             if (u == v)
                                 continue;
-                            if (std::memcmp(st.positions + size_t(u) * 3, st.positions + size_t(v) * 3,
+                            if (std::memcmp(st.positions + u * position_step, st.positions + v * position_step,
                                             sizeof(float) * 3) != 0)
                                 continue;
                             ++twins;
@@ -1327,8 +1331,8 @@ namespace lod
                         std::fprintf(stderr,
                             "[ChainDebug]   %s=%u pos=(%.4f,%.4f,%.4f) twins=%u twins_in_coarse=%u\n",
                             tag, v,
-                            double(st.positions[size_t(v) * 3]), double(st.positions[size_t(v) * 3 + 1]),
-                            double(st.positions[size_t(v) * 3 + 2]), twins, twins_in_coarse);
+                            double(st.positions[v * position_step]), double(st.positions[v * position_step + 1]),
+                            double(st.positions[v * position_step + 2]), twins, twins_in_coarse);
                     };
                     report_twins(bc.failed_edge_a, "a");
                     report_twins(bc.failed_edge_b, "b");

@@ -296,7 +296,7 @@ namespace gltf
                         if (index_count % 3 != 0)
                             return fail("expanded index count is not a multiple of 3");
 
-                        if (!lod::BuildClusterDag(positions, vertex_count_u32, indices, triangle_count_u32,
+                        if (!lod::BuildClusterDag(positions, vertex_count_u32, sizeof(glm::vec3), indices, triangle_count_u32,
                                 &pg.attributes, lod_params, md, stats, lod_error))
                             return fail(StoreDynamicError(lod_error));
 

@@ -244,6 +244,70 @@ namespace dgf
                 return false;
             }
 
+            DGF::MetaData decoded_meta{};
+            DGF::DecodeMetaData(&decoded_meta, block);
+            DGF::OffsetVert decoded_offsets[DGF::MAX_VERTS]{};
+            DGF::FloatVert decoded_vertices[DGF::MAX_VERTS]{};
+            uint8_t decoded_indices[DGF::MAX_INDICES]{};
+            DGF::DecodeOffsetVerts(block_verts, decoded_offsets, block);
+            DGF::ConvertOffsetsToFloat(block_verts, decoded_vertices, decoded_offsets, decoded_meta);
+            const size_t decoded_index_count = DGF::DecodeTriangleList(decoded_indices, block);
+            if (decoded_index_count == 0u || decoded_index_count > DGF::MAX_INDICES)
+            {
+                err = "DGF cluster " + std::to_string(i) + " decoded strip index count out of range";
+                return false;
+            }
+
+            for (size_t t = 0; t < block_tris; ++t)
+            {
+                uint32_t local[3];
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const uint8_t decoded_index = decoded_indices[t * 3u + k];
+                    if (decoded_index >= oc.vertexTable.size())
+                    {
+                        err = "DGF cluster " + std::to_string(i) + " decoded triangle index out of range";
+                        return false;
+                    }
+                    local[k] = oc.vertexTable[decoded_index];
+                    if (local[k] >= c.vertex_count)
+                    {
+                        err = "DGF cluster " + std::to_string(i) + " decoded vertex mapping out of range";
+                        return false;
+                    }
+                }
+
+                const glm::vec3 &source_a = positions[meshlet_vertices[size_t(c.vertex_offset) + local[0]]];
+                const glm::vec3 &source_b = positions[meshlet_vertices[size_t(c.vertex_offset) + local[1]]];
+                const glm::vec3 &source_c = positions[meshlet_vertices[size_t(c.vertex_offset) + local[2]]];
+                const glm::vec3 source_normal = glm::cross(source_b - source_a, source_c - source_a);
+                if (glm::dot(source_normal, source_normal) == 0.0f)
+                    continue;
+
+                const glm::vec3 decoded_a(decoded_vertices[decoded_indices[t * 3u + 0u]].xyz[0],
+                                          decoded_vertices[decoded_indices[t * 3u + 0u]].xyz[1],
+                                          decoded_vertices[decoded_indices[t * 3u + 0u]].xyz[2]);
+                const glm::vec3 decoded_b(decoded_vertices[decoded_indices[t * 3u + 1u]].xyz[0],
+                                          decoded_vertices[decoded_indices[t * 3u + 1u]].xyz[1],
+                                          decoded_vertices[decoded_indices[t * 3u + 1u]].xyz[2]);
+                const glm::vec3 decoded_c(decoded_vertices[decoded_indices[t * 3u + 2u]].xyz[0],
+                                          decoded_vertices[decoded_indices[t * 3u + 2u]].xyz[1],
+                                          decoded_vertices[decoded_indices[t * 3u + 2u]].xyz[2]);
+                const glm::vec3 decoded_normal = glm::cross(decoded_b - decoded_a, decoded_c - decoded_a);
+                if (glm::dot(decoded_normal, decoded_normal) == 0.0f)
+                {
+                    out.quantization_loss = true;
+                    err = "DGF quantization collapses a source triangle";
+                    return false;
+                }
+                if (glm::dot(source_normal, decoded_normal) <= 0.0f)
+                {
+                    out.quantization_loss = true;
+                    err = "DGF quantization reverses a source triangle";
+                    return false;
+                }
+            }
+
             out.vertex_offsets.push_back(static_cast<uint32_t>(out.vertex_table.size()));
             out.triangle_offsets.push_back(0u);
             out.vertex_counts.push_back(static_cast<uint8_t>(block_verts));

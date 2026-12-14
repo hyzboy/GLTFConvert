@@ -23,6 +23,7 @@ namespace dgf
         std::vector<uint32_t> triangle_offsets;  // DGF 模式恒 0（保留字段以便与 descriptor 对齐）
         std::vector<uint8_t>  vertex_counts;     // DGF 块头解码顶点数
         std::vector<uint8_t>  triangle_counts;   // DGF 块头解码三角形数
+        bool quantization_loss = false;           // true 时调用方可安全回退到 Standard
     };
 
     // 对叶子前置重排后的 clusters 逐一烘焙 DGF，强制 1 Cluster = 1 个 128B 块。

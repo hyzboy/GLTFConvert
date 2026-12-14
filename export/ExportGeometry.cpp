@@ -373,7 +373,7 @@ namespace pure
             }
 
             // ── 可选：离线 DGF 烘焙（1 Cluster = 1 个 128B 块）──
-            const bool use_dgf = dgf::IsExportEnabled();
+            bool use_dgf = dgf::IsExportEnabled();
             dgf::ClusterBakeResult dgf_bake;
             if (use_dgf)
             {
@@ -387,13 +387,24 @@ namespace pure
                 if (!dgf::BakeClusters(*geometry.positions, src.vertices, src.triangles,
                                        clusters, dgf::GetTargetBits(), dgf_bake, dgf_err))
                 {
-                    err = "DGF bake failed: " + dgf_err;
-                    return false;
+                    if (!dgf_bake.quantization_loss)
+                    {
+                        err = "DGF bake failed: " + dgf_err;
+                        return false;
+                    }
+
+                    std::cerr << "[DGF] " << dgf_err
+                              << "; falling back to Standard geometry for this mesh\n";
+                    use_dgf = false;
+                    dgf_bake = dgf::ClusterBakeResult{};
                 }
-                for (uint8_t t : dgf_bake.triangle_counts)
-                    dgf_triangle_total += t;
-                vertex_total = static_cast<uint32_t>(dgf_bake.vertex_table.size());
-                triangle_total = dgf_triangle_total;
+                else
+                {
+                    for (uint8_t t : dgf_bake.triangle_counts)
+                        dgf_triangle_total += t;
+                    vertex_total = static_cast<uint32_t>(dgf_bake.vertex_table.size());
+                    triangle_total = dgf_triangle_total;
+                }
             }
 
             ClusterHeader ch{};

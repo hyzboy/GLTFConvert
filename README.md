@@ -70,7 +70,7 @@ GLTFConvert [--no-images | --images-only] [--allow-u8-indices] <input.gltf|.glb>
 | `--allow-u8-indices` | 允许 uint8 索引缓冲区（默认禁用，推荐 U16/U32） |
 | `--meshlet` / `--no-meshlet` | 生成 / 不生成 Meshlet（Cluster LOD 的前置条件） |
 | `--cluster-lod` / `--no-cluster-lod` | 构建分层 Cluster LOD DAG（默认关闭；关闭时 `.geometry` 输出与不启用 LOD 逐字节等价） |
-| `--dgf` / `--no-dgf` | 开启 / 关闭 AMD DGF 离线烘焙（默认关闭）。开启时 1 Cluster = 1 个 128B DGF 块，Geometry v5 `cluster_header.flags` bit0=1；离线聚簇默认收紧到 16V/16T |
+| `--dgf` / `--no-dgf` | 开启 / 关闭 AMD DGF 离线烘焙（默认关闭）。开启时 1 Cluster = 1 个 128B DGF 块，Geometry v5 `cluster_header.flags` bit0=1；离线聚簇默认收紧到 16V/16T。烘焙若会使有效三角形退化或翻转，该几何自动回退为 Standard 并输出警告 |
 | `--dgf-target-bits=N` | DGF 顶点量化目标位宽，10..16（默认 12） |
 | `--lod-max-depth=N` | 分组深度上限。`0`（默认）= **仅叶**，不构建任何粗层；`N >= 1` = 允许的最大 group 深度；`auto` = 不限（由误差/目标自然收敛）。深度不是「必有 N 级」，不同区域可提前终止 |
 | `--lod-reduction=R` | 每组保留三角形比例，`0 < R < 0.8`（默认 `0.5`）；`>= 0.8` 时简化器判定「停滞」，无法生成更粗层级 |

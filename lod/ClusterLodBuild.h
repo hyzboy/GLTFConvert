@@ -45,11 +45,12 @@ namespace lod
     };
 
     // 用 clodBuild 构建完整 DAG（含叶子层），填充 md 的全部数组（descriptors/vertices/triangles/bounds/lod_*）。
-    // positions: vertex_count*3 float3（局部空间，必须有限）；indices: triangle_count*3 个 u32（已展开为 Triangles）。
+    // positions: 每顶点前三个 float 为局部坐标，position_stride 为字节步长（含对齐填充）。
+    // indices: triangle_count*3 个 u32（已展开为 Triangles）。
     // attributes 可为空；非空时取 NORMAL*/TANGENT*/TEXCOORD*/COLOR* 解码为交错 float 参与误差度量。
     // 建议传入量化后的导出属性（pure::Geometry::attributes），使误差度量与最终渲染数据一致。
     // 失败返回 false 并写入 error，md/stats 内容未定义。
-    bool BuildClusterDag(const float* positions, uint32_t vertex_count,
+    bool BuildClusterDag(const float* positions, uint32_t vertex_count, uint32_t position_stride,
         const uint32_t* indices, uint32_t triangle_count,
         const std::vector<GeometryAttribute>* attributes,
         const pure::ClusterLodParams& params,
