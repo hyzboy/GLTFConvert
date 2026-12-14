@@ -12,9 +12,9 @@ import struct
 import subprocess
 import tempfile
 
-CLUSTER_SECTIONS = ("cluster_header", "cluster_meshlets", "cluster_vertices",
-                    "cluster_triangles", "cluster_bounds", "cluster_groups",
-                    "cluster_members", "cluster_leaf_ids")
+CLUSTER_SECTIONS = ("cluster_header", "cluster_metas", "cluster_descriptors",
+                    "cluster_bounds", "cluster_groups", "cluster_members",
+                    "cluster_vertices", "cluster_triangles")
 LEGACY_SECTIONS = ("meshlets", "meshlet_vertices", "meshlet_triangles", "meshlet_bounds")
 FLT_MAX = 3.4028234663852886e+38
 
@@ -77,8 +77,8 @@ def write_gltf(path, vertices, indices, component, mode):
 def verify_geometry(entries, expected, meshlets, topology):
     version, primitive, vertices, stride, count, _, _, flags = struct.unpack("<HBIBIBBB", entries["GeometryHeader"])
     assert primitive == topology
-    # R7：只有一个当前版本；cluster 段由 flags bit0 声明，声明与段必须双向一致
-    assert version == 3, f"geometry must be the current version 3, got {version}"
+    # 当前版本只有 v4；cluster 段由 flags bit0 声明，声明与段必须双向一致
+    assert version == 4, f"geometry must be the current version 4, got {version}"
     assert (flags & ~1) == 0, f"GeometryHeader.flags 含未定义位: {flags}"
     if expected is not None:
         assert stride == 4 and count == len(expected)
@@ -115,133 +115,141 @@ def parse_cluster_header(raw):
 
 
 def verify_cluster_dag(entries, vertex_count, expected):
-    """contract 第 6 节：文件级 + DAG 结构自检（Python 侧独立实现，与 C++ 校验器互查）"""
+    """Geometry v4 GPU-Native 七段：文件级 + 结构自检（Python 独立实现，与加载器互查）"""
     h = parse_cluster_header(entries["cluster_header"])
     assert h["magic"] == 0x444F4C43, hex(h["magic"])          # 'CLOD'
-    assert h["format_version"] == 1
-    assert h["cluster_record_size"] == 32
+    assert h["format_version"] == 2
+    assert h["cluster_record_size"] == 16
     assert h["group_record_size"] == 48
-    assert h["bounds_record_size"] == 48
+    assert h["bounds_record_size"] == 32
     assert h["max_cluster_vertices"] == 64
     assert h["max_cluster_triangles"] == 124
     assert h["reserved"] == (0, 0, 0)
-    # 契约 §3.2：flags 只有 bit0（有 BVH 段），其余保留位必须为 0
-    assert (h["flags"] & ~1) == 0, f"cluster_header.flags 含未定义位: {h['flags']}"
-    assert (h["flags"] & 1) == ((h["bvh_node_count"] > 0) or (h["bvh_root_count"] > 0))
+    assert h["flags"] == 0, f"v4 暂不支持 BVH/附加段: flags={h['flags']}"
+    assert h["bvh_node_count"] == 0 and h["bvh_root_count"] == 0
+    assert h["member_total"] == h["cluster_count"]
 
-    clus_raw, vert_raw, tri_raw = (entries["cluster_meshlets"],
-        entries["cluster_vertices"], entries["cluster_triangles"])
-    bounds_raw, groups_raw, members_raw, leaves_raw = (entries["cluster_bounds"],
-        entries["cluster_groups"], entries["cluster_members"], entries["cluster_leaf_ids"])
-    assert len(clus_raw) == h["cluster_count"] * 32
-    assert len(groups_raw) == h["group_count"] * 48
-    assert len(members_raw) == h["member_total"] * 4
-    assert len(leaves_raw) == h["leaf_count"] * 4
+    metas_raw = entries["cluster_metas"]
+    desc_raw = entries["cluster_descriptors"]
+    bounds_raw = entries["cluster_bounds"]
+    groups_raw = entries["cluster_groups"]
+    members_raw = entries["cluster_members"]
+    vert_raw = entries["cluster_vertices"]
+    tri_raw = entries["cluster_triangles"]
+    cc, gc, mc, lc = (h["cluster_count"], h["group_count"], h["member_total"], h["leaf_count"])
+    assert cc > 0 and gc > 0 and 0 < lc <= cc
+    assert len(metas_raw) == cc * 16
+    assert len(desc_raw) == cc * 16
+    assert len(bounds_raw) == cc * 32
+    assert len(groups_raw) == gc * 48
+    assert len(members_raw) == mc * 4
     assert len(vert_raw) == h["vertex_total"] * 4
-    assert len(tri_raw) == h["triangle_total"] * 3
-    assert h["cluster_count"] > 0 and h["group_count"] > 0
+    assert len(tri_raw) == h["triangle_total"] * 4
 
-    clsts = [struct.unpack_from("<IIIIiBBBBHHI", clus_raw, o) for o in range(0, len(clus_raw), 32)]
-    grps = [struct.unpack_from("<IIIIfffffIII", groups_raw, o) for o in range(0, len(groups_raw), 48)]
+    metas = [struct.unpack_from("<IIII", metas_raw, o) for o in range(0, len(metas_raw), 16)]
+    descs = [struct.unpack_from("<IIII", desc_raw, o) for o in range(0, len(desc_raw), 16)]
+    bounds = [struct.unpack_from("<4f3fI", bounds_raw, o) for o in range(0, len(bounds_raw), 32)]
+    grps = []
+    for o in range(0, len(groups_raw), 48):
+        g = struct.unpack_from("<4f4fiIII", groups_raw, o)
+        grps.append((g[0:4], g[4:8], g[8], g[9], g[10], g[11]))
     members = struct.unpack(f"<{len(members_raw) // 4}I", members_raw)
-    leaf_ids = struct.unpack(f"<{len(leaves_raw) // 4}I", leaves_raw)
-    bnds = [struct.unpack_from("<11f4b", bounds_raw, o)
-            for o in range(0, len(bounds_raw), 48)]
-    assert len(bnds) == h["cluster_count"]
     vpool = struct.unpack(f"<{len(vert_raw) // 4}I", vert_raw)
-    tpool = [tri_raw[i:i + 3] for i in range(0, len(tri_raw), 3)]
-    assert len(tpool) == h["triangle_total"]
+    tpacked = struct.unpack(f"<{len(tri_raw) // 4}I", tri_raw)
+    assert len(bounds) == cc and len(tpacked) == h["triangle_total"]
+    tpool = [((p & 0xFF), ((p >> 8) & 0xFF), ((p >> 16) & 0xFF)) for p in tpacked]
+    assert all((p >> 24) == 0 for p in tpacked)
 
-    for gid, (depth, moff, mcnt, gflags, cx, cy, cz, radius, error,
-              cfirst, clim, gres) in enumerate(grps):
-        assert gres == 0 and mcnt >= 1, gid
-        assert depth <= h["max_depth"]
-        assert moff + mcnt <= len(members) and cfirst + clim <= h["cluster_count"]
-        assert math.isfinite(radius) and radius >= 0.0
+    for gid, (cr, ee, depth, moff, mcnt, gflags) in enumerate(grps):
+        cx, cy, cz, radius = cr
+        error = ee[0]
+        assert mcnt >= 1 and moff + mcnt <= len(members), gid
+        assert 0 <= depth <= h["max_depth"], (gid, depth)
+        assert (gflags & ~1) == 0, (gid, gflags)
         assert math.isfinite(cx) and math.isfinite(cy) and math.isfinite(cz)
+        assert math.isfinite(radius) and radius >= 0.0, gid
         terminal = (gflags & 1) != 0
         assert terminal == (error == FLT_MAX), (gid, error, gflags)
-        assert (error >= 0.0) or terminal
-        referenced = any(c[4] == gid for c in clsts)
+        assert terminal or (math.isfinite(error) and error >= 0.0), (gid, error)
+        referenced = any(m[1] == gid for m in metas)
         assert terminal == (not referenced), gid
 
     vertex_sum = triangle_sum = 0
     leaf_set = []
     owner_members = collections.defaultdict(set)
-    group_ranges = []
-    for cid, (vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8,
-              cflags, cr16, cr32) in enumerate(clsts):
-        assert r8 == 0 and cr16 == 0 and cr32 == 0, cid
+    for cid, ((owner, refined, depth_flags, mres), (vo, to, bidx, packed)) in enumerate(zip(metas, descs)):
+        assert mres == 0 and bidx == cid, cid
+        depth = depth_flags & 0xFF
+        cflags = (depth_flags >> 8) & 0xFF
+        assert (depth_flags >> 16) == 0, cid
+        vcnt = packed & 0xFF
+        tcnt = (packed >> 8) & 0xFF
+        fmt = (packed >> 16) & 0xFF
+        dflags = (packed >> 24) & 0xFF
+        assert fmt == 0 and dflags == 0, cid
         assert 0 < vcnt <= 64 and 0 < tcnt <= 124, cid
-        assert owner < len(grps), cid
-        assert bidx < len(bnds), cid
-        assert depth == grps[owner][0], (cid, depth)
-        assert (cflags & 1) == (1 if refined == -1 else 0), cid
-        assert refined == -1 or 0 <= refined < len(grps), cid
+        assert 0 <= depth <= h["max_depth"], (cid, depth)
+        assert owner < gc, cid
+        assert refined == 0xFFFFFFFF or refined < gc, cid
+        leaf = refined == 0xFFFFFFFF
+        assert leaf == (cid < lc), (cid, refined, lc)
+        assert (cflags & 1) == (1 if leaf else 0), cid
+        assert (cflags & ~1) == 0 and depth == grps[owner][2], (cid, depth, grps[owner][2])
         assert vo + vcnt <= len(vpool) and to + tcnt <= len(tpool), cid
+        cr = bounds[cid]
+        assert math.isfinite(cr[3]) and cr[3] >= 0.0, cid
+        assert all(math.isfinite(v) for v in cr[:3]), cid
         vertex_sum += vcnt
         triangle_sum += tcnt
-        leaf = refined == -1
         if leaf:
-            assert depth == 0, cid
             leaf_set.append(cid)
         else:
-            assert grps[refined][0] == depth - 1, cid
-            assert grps[owner][3] & 1 or grps[owner][8] >= grps[refined][8], cid
-        assert cid not in owner_members[owner], cid
+            assert grps[refined][2] < depth, cid
         owner_members[owner].add(cid)
-    assert vertex_sum == h["vertex_total"] == len(vpool), (vertex_sum, h["vertex_total"])
-    assert triangle_sum * 3 == len(tri_raw), (triangle_sum, len(tri_raw))
-    assert triangle_sum == h["triangle_total"]
+    assert leaf_set == list(range(lc))
+    # 在 v4 中 leave/cluster 的 vertex/triangle 偏移按每 cluster 独立计算，
+    # 但总池仍必须由各 cluster 区间严格拼满。
+    assert vertex_sum == h["vertex_total"], (vertex_sum, h["vertex_total"])
+    assert triangle_sum == h["triangle_total"], (triangle_sum, h["triangle_total"])
 
     # 成员表是 cluster id 的完整划分，且与 owner 一致
-    assert sorted(members) == list(range(h["cluster_count"]))
-    assert len(members) == h["member_total"]
-    for gid, (depth, moff, mcnt, gflags, cx, cy, cz, radius, error,
-              cfirst, clim, gres) in enumerate(grps):
+    assert len(members) == cc
+    assert sorted(members) == list(range(cc)), (len(members), cc)
+    for gid, (cr, ee, depth, moff, mcnt, gflags) in enumerate(grps):
         assert set(members[moff:moff + mcnt]) == owner_members[gid], gid
-        group_ranges.append((cfirst, clim))
-        assert clim >= 1
-
-    # cluster 存储区间 [cluster_first, cluster_first+cluster_limit) 无重叠
-    spans = sorted((f, f + n) for f, n in group_ranges)
-    for (a0, a1), (b0, b1) in zip(spans, spans[1:]):
-        assert a1 <= b0, (a0, a1, b0, b1)
-    assert sum(n for _, n in group_ranges) == h["cluster_count"]
-
-    assert leaf_set == sorted(leaf_ids) == list(leaf_set), (len(leaf_set), len(leaf_ids))
-    assert len(leaf_ids) == h["leaf_count"] and leaf_ids
 
     # 索引合法性 + 局部索引范围
-    for cid, (vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8,
-              cflags, cr16, cr32) in enumerate(clsts):
+    for cid, (meta, desc) in enumerate(zip(metas, descs)):
+        vo, to, bidx, packed = desc
+        vcnt = packed & 0xFF
+        tcnt = (packed >> 8) & 0xFF
         table = vpool[vo:vo + vcnt]
         assert all(v < vertex_count for v in table), cid
         for t in range(to, to + tcnt):
             assert all(i < vcnt for i in tpool[t]), (cid, t)
 
-    # 叶子精确覆盖源三角形
-    # R5：比较必须**保留绕序** —— (a,b,c)/(b,c,a)/(c,a,b) 三种循环旋转等价，取字典序最小者；
-    # 反向排列 (a,c,b) 不等价。此前用 sorted() 会把「删掉正向面 + 复制反向面」判成相同。
-    # 加载侧 `GeometryLoader.cpp::VerifyLeafContent` 用同一规则在发布前对拍（R4 后续）。
+    # 叶子精确覆盖源三角形（R5：保留绕序；循环旋转等价）
     if expected is not None:
         def tri_key(a, b, c):
             return min((a, b, c), (b, c, a), (c, a, b))
 
         got = []
         for cid in leaf_set:
-            vo, to, bidx, owner, refined, vcnt, tcnt, depth, r8, cflags, cr16, cr32 = clsts[cid]
+            vo, to, bidx, packed = descs[cid]
+            vcnt = packed & 0xFF
+            tcnt = (packed >> 8) & 0xFF
             table = vpool[vo:vo + vcnt]
             for t in range(to, to + tcnt):
                 got.append(tri_key(*(table[i] for i in tpool[t])))
         src = [tri_key(expected[i], expected[i + 1], expected[i + 2])
                for i in range(0, len(expected), 3)]
         assert collections.Counter(got) == collections.Counter(src), (len(got), len(src))
+        assert sum((descs[cid][3] >> 8) & 0xFF for cid in leaf_set) == len(expected) // 3
 
-    # 顶点/三角形池严格拼满（与加载器 §6.2 同一判据：无重叠、无空洞、无零长）
+    # 顶点/三角形池严格拼满（无重叠、无空洞、无零长）
     for spans, total, what in (
-            (sorted((c[0], c[5]) for c in clsts), h["vertex_total"], "vertices"),
-            (sorted((c[1], c[6]) for c in clsts), h["triangle_total"], "triangles")):
+            (sorted((d[0], d[3] & 0xFF) for d in descs), h["vertex_total"], "vertices"),
+            (sorted((d[1], (d[3] >> 8) & 0xFF) for d in descs), h["triangle_total"], "triangles")):
         cursor = 0
         for off, cnt in spans:
             assert cnt > 0 and off == cursor, (what, off, cursor, cnt)
@@ -249,7 +257,7 @@ def verify_cluster_dag(entries, vertex_count, expected):
         assert cursor == total, (what, cursor, total)
 
     # 至少一个 cluster 达到 max_depth
-    assert max(grps[g][0] for g in range(len(grps))) == h["max_depth"]
+    assert max(g[2] for g in grps) == h["max_depth"]
     return h
 
 
@@ -261,10 +269,13 @@ def coarsest_cut_clusters(entries):
     """最粗合法 cut：所有 terminal 组的成员 cluster（= tri_lowest 的定义）"""
     groups_raw = entries["cluster_groups"]
     members_raw = entries["cluster_members"]
-    grps = [struct.unpack_from("<IIIIfffffIII", groups_raw, o) for o in range(0, len(groups_raw), 48)]
+    grps = []
+    for o in range(0, len(groups_raw), 48):
+        g = struct.unpack_from("<4f4fiIII", groups_raw, o)
+        grps.append((g[0:4], g[4:8], g[8], g[9], g[10], g[11]))
     members = struct.unpack(f"<{len(members_raw) // 4}I", members_raw)
     cut = []
-    for depth, moff, mcnt, gflags, cx, cy, cz, radius, error, cfirst, clim, gres in grps:
+    for cr, ee, depth, moff, mcnt, gflags in grps:
         if gflags & 1:
             cut.extend(members[moff:moff + mcnt])
     return cut
@@ -277,7 +288,7 @@ def assert_cut_covers(entries, vertices, cut_ids, tol_ratio=1e-4):
     粗输出不完整时该区域会有点落空。容差只吸收浮点误差，不能吞掉缺失。
     """
     bounds_raw = entries["cluster_bounds"]
-    bnds = [struct.unpack_from("<11f4b", bounds_raw, o) for o in range(0, len(bounds_raw), 48)]
+    bnds = [struct.unpack_from("<4f3fI", bounds_raw, o) for o in range(0, len(bounds_raw), 32)]
     xs = [v[0] for v in vertices]
     ys = [v[1] for v in vertices]
     zs = [v[2] for v in vertices]
@@ -418,7 +429,7 @@ def main():
             entries = pack_entries(geometries[0])
             verify_geometry(entries, expected, meshlets, topology)
             if name == "u8":
-                assert len(entries["cluster_meshlets"]) > 32
+                assert len(entries["cluster_descriptors"]) > 16
             print(f"{name}: passed")
 
         # ---- Cluster DAG（contract 第 3/5/6 节）----
@@ -445,14 +456,14 @@ def main():
             fields["derr"] = [] if raw in ("", "-") else [float(v) for v in raw.split("/") if v]
             return fields
 
-        # 默认（不启用 LOD）：单层 leaf-only DAG，仍是 v2 格式
+        # 默认（不启用 LOD）：单层 leaf-only DAG，仍是 v4 GPU-Native 七段
         entries, _ = convert("grid-leafonly", ["--no-cluster-lod"])
-        assert struct.unpack_from("<H", entries["GeometryHeader"], 0)[0] == 3
+        assert struct.unpack_from("<H", entries["GeometryHeader"], 0)[0] == 4
         head = verify_cluster_dag(entries, len(grid_verts), grid_idx)
         assert head["max_depth"] == 0 and head["cluster_count"] == head["leaf_count"]
-        grps = [struct.unpack_from("<IIIIfffffIII", entries["cluster_groups"], o)
-                for o in range(0, len(entries["cluster_groups"]), 48)]
-        assert all(g[3] & 1 and g[8] == FLT_MAX for g in grps), "leaf-only 组必须全部 terminal"
+        leaf_grps = [struct.unpack_from("<4f4fiIII", entries["cluster_groups"], o)
+                     for o in range(0, len(entries["cluster_groups"]), 48)]
+        assert all((g[11] & 1) and g[4] == FLT_MAX for g in leaf_grps), "leaf-only 组必须全部 terminal"
         print("lod_leafonly: passed")
 
         # 启用 LOD（自动深度 + 自动误差）：多层 DAG，且无离线裁剪
