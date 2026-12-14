@@ -40,6 +40,9 @@ static void PrintUsage()
               << "                              triangles = also lock the third corner of each triangle\n"
               << "                              using a locked edge (chain holds by construction, but the\n"
               << "                              whole boundary ring can no longer be simplified)\n"
+              << "  --dgf                       Bake clusters to AMD DGF (1 Cluster = 1 x 128B block, Geometry v5)\n"
+              << "  --no-dgf                    Disable DGF baking (default; export Standard clusters)\n"
+              << "  --dgf-target-bits=N         DGF vertex quantization target bits, 10..16 (default 12)\n"
               << "  --config=<file.ini>         Specify GLTFConvert.ini configuration file path\n"
               << "  -h, --help                  Show this help message\n";
 }
@@ -142,6 +145,8 @@ int main(int argc, char *argv[])
         if (a == "--no-meshlet" || a == "--disable-meshlet") { options.build_meshlets = false; continue; }
         if (a == "--cluster-lod" || a == "--enable-cluster-lod") { options.cluster_lod = true; continue; }
         if (a == "--no-cluster-lod" || a == "--disable-cluster-lod") { options.cluster_lod = false; continue; }
+        if (a == "--dgf" || a == "--enable-dgf") { options.dgf_enabled = true; continue; }
+        if (a == "--no-dgf" || a == "--disable-dgf") { options.dgf_enabled = false; continue; }
         if (a == "--lod-strict-target") { options.lod_strict_target = true; continue; }
         if (a == "--lod-boundary-check=error") { options.lod_boundary_check_strict = true; continue; }
         if (a == "--lod-boundary-check=warn") { options.lod_boundary_check_strict = false; continue; }
@@ -173,6 +178,8 @@ int main(int argc, char *argv[])
         if (MatchIntOption(a, "--lod-min-triangles", options.lod_min_triangles, badValue))
         { if (badValue) return ReportBadOptionValue(a); continue; }
         if (MatchFloatOption(a, "--lod-reduction", options.lod_reduction, badValue))
+        { if (badValue) return ReportBadOptionValue(a); continue; }
+        if (MatchIntOption(a, "--dgf-target-bits", options.dgf_target_bits, badValue))
         { if (badValue) return ReportBadOptionValue(a); continue; }
         if (a == "--lod-error=auto")
         { options.lod_error = pure::kLodErrorAuto; continue; }

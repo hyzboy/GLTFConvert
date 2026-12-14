@@ -10,6 +10,7 @@
 #include "gltf/import/GLTFImporter.h"
 #include "gltf/GLTFModel.h"
 #include "lod/ClusterLodBuild.h"
+#include "dgf/DgfClusterCodec.h"
 #include "pure/Model.h"
 #include "TexConv.h"
 
@@ -81,6 +82,9 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->lod_strict_target    = false;
     options->lod_boundary_check_strict = true;
     options->lod_boundary_lock_triangles = false;
+
+    options->dgf_enabled     = false;
+    options->dgf_target_bits = 12;
 }
 
 // Cluster LOD 参数集中校验：越界一律报错，不做静默夹紧。
@@ -111,6 +115,16 @@ static bool ValidateClusterLodOptions(const GLTFConvertOptions &options, std::st
     if (options.lod_min_triangles >= 124)
     {
         err = "lod_min_triangles must be < 124 (meshlet triangle cap)";
+        return false;
+    }
+    if (options.dgf_target_bits < 10 || options.dgf_target_bits > 16)
+    {
+        err = "dgf_target_bits must be in [10, 16]";
+        return false;
+    }
+    if (options.dgf_enabled && !options.build_meshlets)
+    {
+        err = "dgf requires meshlet generation (--dgf conflicts with --no-meshlet)";
         return false;
     }
     if (!options.cluster_lod)
@@ -237,6 +251,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     gltf::SetNormalExportFormat(static_cast<pure::NormalExportFormat>(options->normal_format));
     gltf::SetExportTangent(options->export_tangent);
     gltf::SetBuildMeshlets(options->build_meshlets);
+    dgf::SetExportOptions(options->dgf_enabled, options->dgf_target_bits);
 
     pure::ClusterLodParams lodParams;
     lodParams.enabled = options->cluster_lod;
@@ -249,6 +264,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     lodParams.strict_target = options->lod_strict_target;
     lodParams.boundary_check_strict = options->lod_boundary_check_strict;
     lodParams.boundary_lock_triangles = options->lod_boundary_lock_triangles;
+    lodParams.dgf_mode = options->dgf_enabled;
     gltf::SetClusterLodParams(lodParams);
 
     EmitProgress(options, 0.15f, "Parsing glTF");

@@ -316,8 +316,10 @@ namespace gltf
                     }
                     else
                     {
-                    constexpr size_t max_vertices = 64;
-                    constexpr size_t max_triangles = 124;
+                    const size_t max_vertices = lod_params.dgf_mode
+                        ? std::min<size_t>(64, lod_params.dgf_cluster_max_vertices) : 64;
+                    const size_t max_triangles = lod_params.dgf_mode
+                        ? std::min<size_t>(124, lod_params.dgf_cluster_max_triangles) : 124;
                     constexpr float cone_weight = 0.5f;
 
                     const size_t max_meshlets = meshopt_buildMeshletsBound(index_count, max_vertices, max_triangles);

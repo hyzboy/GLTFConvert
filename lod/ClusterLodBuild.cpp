@@ -868,8 +868,17 @@ namespace lod
         {
             clodConfig config = clodDefaultConfig(pure::kMaxClusterTriangles);
 
-            config.max_vertices = pure::kMaxClusterVertices;
-            config.max_triangles = pure::kMaxClusterTriangles;
+            if (params.dgf_mode)
+            {
+                config.max_vertices = std::min<size_t>(params.dgf_cluster_max_vertices, pure::kMaxClusterVertices);
+                config.max_triangles = std::min<size_t>(params.dgf_cluster_max_triangles, pure::kMaxClusterTriangles);
+                config.min_triangles = std::max<size_t>(1, config.max_triangles / 3);
+            }
+            else
+            {
+                config.max_vertices = pure::kMaxClusterVertices;
+                config.max_triangles = pure::kMaxClusterTriangles;
+            }
             if (params.min_triangles > 0)
                 config.min_triangles = size_t(params.min_triangles);
 

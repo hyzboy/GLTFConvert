@@ -10,7 +10,7 @@
 namespace pure
 {
     inline constexpr uint32_t kClusterHeaderMagic = 0x444F4C43u; // 内存字节序 'C','L','O','D'
-    inline constexpr uint16_t kClusterFormatVersion = 2u; // v4 GPU-Native 导出
+    inline constexpr uint16_t kClusterFormatVersion = 3u; // v5 GPU-Native 导出（支持 Standard / DGF 双模式）
     inline constexpr uint16_t kClusterHeaderSize = 64u;
     inline constexpr uint16_t kClusterRecordSize = 32u;
     inline constexpr uint16_t kClusterGroupRecordSize = 48u;
@@ -22,9 +22,14 @@ namespace pure
 
     inline constexpr uint16_t kMaxClusterVertices = 64u;
     inline constexpr uint16_t kMaxClusterTriangles = 124u;
+    inline constexpr uint16_t kMaxDgfClusterVertices = 64u;
+    inline constexpr uint16_t kMaxDgfClusterTriangles = 64u;
 
-    // cluster_header.flags
-    inline constexpr uint16_t kClusterHeaderFlagHasBvh = 1u << 0;
+    // cluster_header.flags（format_version = 3）
+    // bit0 = DGF 模式（cluster_dgf_blocks 存在、cluster_triangles 禁止）
+    // bit1 = 含 BVH 段（当前仍保留，必须为 0）
+    inline constexpr uint16_t kClusterHeaderFlagDgf = 1u << 0;
+    inline constexpr uint16_t kClusterHeaderFlagHasBvh = 1u << 1;
     // ClusterRecord.flags
     inline constexpr uint16_t kClusterFlagLeaf = 1u << 0;
     // ClusterGroupRecord.flags
@@ -151,5 +156,11 @@ namespace pure
         //                  Roof_RoundTiles mesh#1 3152→4149），因此只作为 --lod-boundary-lock=triangles
         //                  的**按需加固**，用于 bmiss>0 的真实资产。
         bool boundary_lock_triangles = false;
+
+        // DGF 离线烘焙模式：1 Cluster 必须能装入单个 128B DGF 块，因此离线聚簇上限同步收紧。
+        // 由 GLTFConvertCore 根据 --dgf 设置；未开启时保持 Standard 的 64V/124T。
+        bool dgf_mode = false;
+        uint16_t dgf_cluster_max_vertices = 16;
+        uint16_t dgf_cluster_max_triangles = 16;
     };
 } // namespace pure

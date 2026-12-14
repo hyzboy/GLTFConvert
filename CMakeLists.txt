@@ -271,6 +271,8 @@ set(LOD_FILES
     lod/ClusterLodValidate.cpp
     lod/ClusterLodOracle.h
     lod/ClusterLodOracle.cpp
+    dgf/DgfClusterCodec.h
+    dgf/DgfClusterCodec.cpp
 )
 SOURCE_GROUP("lod" FILES ${LOD_FILES})
 

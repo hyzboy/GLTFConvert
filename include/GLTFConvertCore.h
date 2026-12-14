@@ -68,6 +68,10 @@ typedef struct GLTFConvertOptions
     bool lod_boundary_lock_triangles; // 边界锁强度 (默认 false)：true = 连三角形角点一起锁
                                    //   ⇒ 6.24 由构造成立，代价是边界一环不可简化（按需加固）
 
+    // ---- AMD DGF（Dense Geometry Format）离线烘焙参数 ----
+    bool dgf_enabled;                // 是否将 cluster 烘焙为 1 Cluster = 1 个 128B DGF 块（默认 false）
+    int  dgf_target_bits;            // 顶点量化目标位宽，10..16（默认 12）
+
     GLTFLogCallback      log_cb;     // 日志回调函数 (可选，为 NULL 时输出到标准控制台)
     GLTFProgressCallback progress_cb;// 进度回调函数 (可选，为 NULL 时忽略)
     void                *user_data;  // 用户自定义上下文指针，会传递给回调

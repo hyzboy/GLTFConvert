@@ -2,6 +2,7 @@
 #include "math/BoundingVolumes.h"
 #include "mini_pack_builder.h"
 #include "lod/ClusterLodValidate.h"
+#include "dgf/DgfClusterCodec.h"
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -41,8 +42,8 @@ namespace pure
             return true;
         }
 
-        // 当前格式版本 v4：GPU-Native 7 段 Cluster 布局（叶前置、局部偏移、行宽 16/32/48）。
-        constexpr uint16_t kGeometryFormatVersion = 4;
+        // 当前格式版本 v5：Standard / DGF 双模式 Cluster 布局（叶前置、局部偏移、行宽 16/32/48）。
+        constexpr uint16_t kGeometryFormatVersion = 5;
         constexpr uint8_t kGeometryFlagHasCluster = 0x01;
 
         GeometryHeader make_header(const Geometry &geometry,uint8_t index_stride,bool cluster_dag)
@@ -201,7 +202,7 @@ namespace pure
             return builder.add_entry_from_buffer("indices",geometry.indicesData->data(),static_cast<std::uint32_t>(geometry.indicesData->size()),err);
         }
 
-        // ── Cluster DAG（GeometryHeader.version 2）段写出 ──────────────────────────
+        // ── Cluster DAG（GeometryHeader.version 5，Standard / DGF 双模式）段写出 ──
         // contract §3.1.1：全部小端、逐字段序列化，不依赖结构体内存布局；
         // float 按位写出，terminal 组的 FLT_MAX 原样保留（读取端不得清洗）。
         class LeBuffer
@@ -301,8 +302,8 @@ namespace pure
             const uint32_t cluster_count = static_cast<uint32_t>(src.lod_clusters.size());
             const uint32_t group_count = static_cast<uint32_t>(src.lod_groups.size());
             const uint32_t member_total = static_cast<uint32_t>(src.lod_members.size());
-            const uint32_t vertex_total = static_cast<uint32_t>(src.vertices.size());
-            const uint32_t triangle_total = static_cast<uint32_t>(src.triangles.size() / 3u);
+            uint32_t vertex_total = static_cast<uint32_t>(src.vertices.size());
+            uint32_t triangle_total = static_cast<uint32_t>(src.triangles.size() / 3u);
 
             // ── 叶子前置稳定重排：[0, leaf_count) 为全部 refined_group == -1 的 cluster ──
             std::vector<uint32_t> order;
@@ -371,10 +372,34 @@ namespace pure
                     max_depth = static_cast<uint32_t>(g.depth);
             }
 
+            // ── 可选：离线 DGF 烘焙（1 Cluster = 1 个 128B 块）──
+            const bool use_dgf = dgf::IsExportEnabled();
+            dgf::ClusterBakeResult dgf_bake;
+            if (use_dgf)
+            {
+                if (!geometry.positions.has_value() || geometry.positions->empty())
+                {
+                    err = "DGF export requires geometry.positions";
+                    return false;
+                }
+                uint32_t dgf_triangle_total = 0;
+                std::string dgf_err;
+                if (!dgf::BakeClusters(*geometry.positions, src.vertices, src.triangles,
+                                       clusters, dgf::GetTargetBits(), dgf_bake, dgf_err))
+                {
+                    err = "DGF bake failed: " + dgf_err;
+                    return false;
+                }
+                for (uint8_t t : dgf_bake.triangle_counts)
+                    dgf_triangle_total += t;
+                vertex_total = static_cast<uint32_t>(dgf_bake.vertex_table.size());
+                triangle_total = dgf_triangle_total;
+            }
+
             ClusterHeader ch{};
             ch.magic = kClusterHeaderMagic;
             ch.format_version = kClusterFormatVersion;
-            ch.flags = 0;
+            ch.flags = use_dgf ? kClusterHeaderFlagDgf : 0u;
             ch.cluster_count = cluster_count;
             ch.group_count = group_count;
             ch.member_total = member_total;
@@ -389,7 +414,7 @@ namespace pure
             ch.group_record_size = 48u;
             ch.bounds_record_size = 32u;
             ch.max_cluster_vertices = kMaxClusterVertices;
-            ch.max_cluster_triangles = kMaxClusterTriangles;
+            ch.max_cluster_triangles = use_dgf ? kMaxDgfClusterTriangles : kMaxClusterTriangles;
             ch.reserved0[0] = ch.reserved0[1] = ch.reserved0[2] = 0;
 
             LeBuffer hdrBuf;
@@ -430,12 +455,26 @@ namespace pure
             LeBuffer descriptors;
             for (uint32_t i = 0; i < cluster_count; ++i)
             {
-                const ClusterRecord &c = clusters[i];
-                descriptors.U32(c.vertex_offset);
-                descriptors.U32(c.triangle_offset);
-                descriptors.U32(c.bounds_index);
-                descriptors.U32(static_cast<uint32_t>(c.vertex_count)
-                                | (static_cast<uint32_t>(c.triangle_count) << 8u));
+                if (!use_dgf)
+                {
+                    const ClusterRecord &c = clusters[i];
+                    descriptors.U32(c.vertex_offset);
+                    descriptors.U32(c.triangle_offset);
+                    descriptors.U32(c.bounds_index);
+                    descriptors.U32(static_cast<uint32_t>(c.vertex_count)
+                                    | (static_cast<uint32_t>(c.triangle_count) << 8u));
+                }
+                else
+                {
+                    // DGF: geometry_format = 1 (MESHLET_FORMAT_DGF), triangle_offset 不使用恒 0
+                    const uint32_t packed = static_cast<uint32_t>(dgf_bake.vertex_counts[i])
+                                          | (static_cast<uint32_t>(dgf_bake.triangle_counts[i]) << 8u)
+                                          | (1u << 16u);
+                    descriptors.U32(dgf_bake.vertex_offsets[i]);
+                    descriptors.U32(dgf_bake.triangle_offsets[i]);
+                    descriptors.U32(clusters[i].bounds_index);
+                    descriptors.U32(packed);
+                }
             }
 
             // cluster_bounds: MeshletBoundsRow[cluster_count]（32B，离线完成压缩编码）
@@ -474,7 +513,37 @@ namespace pure
             for (uint32_t m : members) memberBuf.U32(m);
 
             LeBuffer vertexBuf;
-            for (uint32_t v : src.vertices) vertexBuf.U32(v);
+            if (!use_dgf)
+            {
+                for (uint32_t v : src.vertices) vertexBuf.U32(v);
+            }
+            else
+            {
+                for (uint32_t v : dgf_bake.vertex_table) vertexBuf.U32(v);
+            }
+
+            if (!add_entry(builder, "cluster_header", hdrBuf, err)
+                || !add_entry(builder, "cluster_metas", metas, err)
+                || !add_entry(builder, "cluster_descriptors", descriptors, err)
+                || !add_entry(builder, "cluster_bounds", boundsBuf, err)
+                || !add_entry(builder, "cluster_groups", groups, err)
+                || !add_entry(builder, "cluster_members", memberBuf, err)
+                || !add_entry(builder, "cluster_vertices", vertexBuf, err))
+            {
+                return false;
+            }
+
+            if (use_dgf)
+            {
+                if (dgf_bake.dgf_blocks.size() != static_cast<size_t>(cluster_count) * 128u)
+                {
+                    err = "DGF block buffer size mismatch";
+                    return false;
+                }
+                return builder.add_entry_from_buffer("cluster_dgf_blocks",
+                    dgf_bake.dgf_blocks.data(),
+                    static_cast<uint32_t>(dgf_bake.dgf_blocks.size()), err);
+            }
 
             LeBuffer triangleBuf;
             for (uint32_t t = 0; t < triangle_total; ++t)
@@ -484,15 +553,7 @@ namespace pure
                 const uint32_t b2 = static_cast<uint8_t>(src.triangles[t * 3u + 2u]);
                 triangleBuf.U32(b0 | (b1 << 8u) | (b2 << 16u));
             }
-
-            return add_entry(builder, "cluster_header", hdrBuf, err)
-                && add_entry(builder, "cluster_metas", metas, err)
-                && add_entry(builder, "cluster_descriptors", descriptors, err)
-                && add_entry(builder, "cluster_bounds", boundsBuf, err)
-                && add_entry(builder, "cluster_groups", groups, err)
-                && add_entry(builder, "cluster_members", memberBuf, err)
-                && add_entry(builder, "cluster_vertices", vertexBuf, err)
-                && add_entry(builder, "cluster_triangles", triangleBuf, err);
+            return add_entry(builder, "cluster_triangles", triangleBuf, err);
         }
 
         bool write_pack(MiniPackBuilder &builder,const std::string &filename,std::string &err)
