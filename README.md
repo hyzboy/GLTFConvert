@@ -381,39 +381,44 @@ normal_scale = 1.0
 - CPU 侧尽量不做二次打包，不创建临时 `vector<byte>`
 - 让几何/索引数据在文件内连续布局，便于直接上传显存
 
-#### V2 逻辑布局
+#### MDL2 逻辑布局（模型描述合集）
+
+`.model` 是模型描述合集（Prefab Descriptor），**不内嵌渲染几何**：
 
 ```text
-ScenePackV2
-├── Header          (固定大小)
-├── TableDirectory  (每个逻辑表的 offset/size)
-├── FixedTables     (Node/TRS/Matrix/Bounds/Primitive/GeometryView...)
-├── StringPool      (所有字符串集中池化)
-└── GeometryBlob    (所有顶点/索引原始字节，按对齐连续拼接)
+MDL2 ModelPack
+├── ModelPackHeader   (固定大小，magic = 'MDL2')
+└── ModelPayload
+    ├── TableDirectory        (type / offset / size / stride)
+    ├── 核心装配表            (Name/Node/TRS/Bounds/Primitive/Material/Geometry/StringPool)
+    └── 可选描述扩展表        (ModelBoundsSummary/碰撞/阴影代理/灯光/挂点/骨骼/动画...)
 ```
 
-#### V2 Header（示意）
+几何的唯一数据源是同目录的独立 `*.geometry` 文件；`PrimitiveTable.geometry_index`
+指向 `GeometryTable`，后者用 `StringPool` 保存外部 `.geometry` 文件名。
+因此重烘或替换 `.geometry` 不再产生第二份内嵌副本，也不会出现 `.model` 与
+`.geometry` 不同步的问题。
+
+#### MDL2 Header（示意）
 
 ```cpp
-struct ScenePackHeader
+struct ModelPackHeader
 {
-  uint32_t magic;            // 'SCN2'
-  uint16_t versionMajor;     // 2
-  uint16_t versionMinor;     // 0
-  uint32_t flags;            // bit0: little-endian, bit1: hasExternalGeometry
-  uint32_t sceneNameStrOff;  // in StringPool
+  uint32_t magic;            // 'MDL2'
+  uint16_t version_major;    // 2
+  uint16_t version_minor;    // 0
+  uint32_t flags;            // bit0: little-endian
+  int32_t  model_name_index; // in NameTable
 
-  uint32_t nodeCount;
-  uint32_t rootCount;
-  uint32_t primitiveCount;
-  uint32_t materialCount;
-  uint32_t geometryCount;
+  uint32_t node_count;
+  uint32_t root_count;
+  uint32_t primitive_count;
+  uint32_t material_count;
+  uint32_t geometry_count;
 
-  uint32_t dirOffset;        // TableDirectory 文件偏移
-  uint32_t dirCount;
-  uint64_t payloadOffset;    // 连续大块起始偏移
-  uint64_t payloadSize;
-  uint32_t crc32;            // 可选完整性校验
+  uint32_t dir_offset;       // TableDirectory 在 ModelPayload 内的偏移
+  uint32_t dir_count;
+  uint32_t payload_size;
   uint32_t reserved;
 };
 ```
@@ -423,69 +428,57 @@ struct ScenePackHeader
 每个表都用 `(type, offset, size, stride)` 描述，读取端不需要 `FindFile` 多次查找。
 
 ```cpp
-struct TableDesc
+struct ModelTableDesc
 {
-  uint32_t type;      // NodeTable / TRSTable / GeometryBlob ...
-  uint32_t flags;
-  uint64_t offset;    // 相对文件起始
-  uint64_t size;
+  uint32_t type;      // ModelTableType（1..11 核心，20..54 扩展）
+  uint32_t offset;    // 相对 ModelPayload 起始
+  uint32_t size;      // 字节数
   uint32_t stride;    // 定长表的元素大小，变长表填 0
-  uint32_t reserved;
 };
 ```
 
-#### 关键数据表设计
+#### 核心装配表
 
-- `NodeTable`：固定结构数组，不再使用变长 int 流
-- `NodeChildIndex`：所有 children 扁平拼接，节点仅保存 `firstChild + childCount`
-- `NodePrimIndex`：所有 primitive 索引扁平拼接，节点仅保存 `firstPrim + primCount`
-- `PrimitiveTable`：固定结构，引用 `GeometryViewTable` 和材质索引
-- `MaterialTable`：固定结构 + 字符串偏移
-- `GeometryViewTable`：描述顶点/索引在 `GeometryBlob` 中的偏移与长度
-- `StringPool`：统一字符串池，所有名称/URI 都只存 `(offset,length)`
-- `GeometryBlob`：所有几何字节连续存放，按 16/64 字节对齐
+- `NameTable`：节点/材质/挂点/动画名池
+- `NodeTable` + `NodePrimIndex` + `NodeChildIndex` + `RootIndex`：场景树
+- `TRSTable`：局部 TRS（40B/行，产物不存矩阵）
+- `BoundsTable`：节点/图元局部包围体
+- `PrimitiveTable`：引用 `GeometryTable` 的 `geometry_index` 与材质索引
+- `GeometryTable`：外部 `.geometry` 文件名（`StringPool` 偏移）
+- `MaterialTable`：材质名（`StringPool` 偏移）
+- `StringPool`：统一字符串池，所有名称/URI 只存 `(offset,length)`
 
-#### GeometryView（示意）
+#### 可选描述扩展表（全部可选，未知表跳过）
 
-```cpp
-struct GeometryView
-{
-  uint64_t vertexOffset;     // in GeometryBlob
-  uint32_t vertexBytes;
-  uint64_t indexOffset;      // in GeometryBlob, 无索引则 UINT64_MAX
-  uint32_t indexBytes;
-  uint32_t indexType;        // U16/U32
-  uint32_t vertexLayoutId;   // 指向顶点布局描述
-  uint32_t boundsIndex;      // 指向 BoundsTable
-  uint32_t reserved;
-};
-```
+| type | 名称 | 说明 |
+|---|---|---|
+| 20 | `ModelBoundsSummary` | 整模型局部 AABB + BoundingSphere（当前已导出） |
+| 21 | `ShadowProxyDesc` | 阴影代理指定：原几何/简单体/凸包/外部低模 |
+| 30 | `SimpleColliderTable` | Sphere/Box/Capsule/Cylinder/TaperedCapsule（面向 JoltPhysics） |
+| 31..34 | `ConvexHullLodTable` / `ConvexHullTable` / 顶点/索引 Blob | 多级凸包（Level 0 最精细，数值越大越粗） |
+| 40 | `LightTable` | glTF `KHR_lights_punctual` 灯光描述（占位） |
+| 41 | `SocketTable` | 命名挂点（占位） |
+| 50..54 | `SkeletonTable` / `JointTable` / 动画 Clip/Channel/Keyframe | 骨骼与关键帧/帧动画预留（占位） |
+
+未支持的能力只保留格式、空解析占位与运行时只读空接口，不驱动当前渲染或物理。
 
 #### 与 MiniPack 的对接方式
 
-为减少改动，可继续放在 MiniPack 容器中，但 Entry 精简为两块：
+`ModelPackHeader` 与 `ModelPayload` 作为两个 MiniPack Entry 存储：前者为固定头，
+后者包含 TableDirectory、全部核心表和可选扩展表。`MiniPackMemory` 可一次映射后
+用指针视图直接访问，不需要二次拷贝。
 
-- `SceneHeaderV2`：固定头 + 目录（小块）
-- `ScenePayloadV2`：所有表和 GeometryBlob 的连续大块
+#### 运行时加载路径
 
-这样：
-
-- `MiniPackReader`：读取 `SceneHeaderV2` 一次，再按 `payloadOffset/payloadSize` 一次读取 `ScenePayloadV2`
-- `MiniPackMemory`：直接 `Map` 两个 entry，或实现 `MapPayload` 一次拿到整块
-
-#### 运行时加载路径（目标）
-
-1. 读取/映射 Header，校验 magic/version，拿到目录
-2. 读取/映射单一 Payload 连续块
-3. 所有表用指针视图（span）直接访问，不做二次拷贝
-4. 按 `GeometryViewTable` 对 `GeometryBlob` 建 staging 上传任务
-5. `vkCmdCopyBuffer` 分批提交到 GPU，CPU 端仅保留元数据
+1. 读取/映射 Header 与单一 Payload，校验 magic/version/目录
+2. 核心表用指针视图直接解析节点树、图元和材质引用
+3. 解析 `ModelBoundsSummary`（若存在）与已知扩展占位
+4. 将 `PrimitiveTable`/`GeometryTable` 的外部 `.geometry` 引用交给几何流送系统异步加载
 
 #### 兼容策略
 
-- 读取端优先识别 `SCN2`，失败则回退到现有 V1 Entry 解析
-- 导出端短期支持双写：`--scene-v1` / `--scene-v2` 或同时导出
-- 验证通过后默认切到 V2
+旧版含 `GeometryViewTable(12)` / `GeometryBlob(13)` 的 MDL2 包不再新导出，
+运行时在迁移收口后拒绝并提示重新烘焙；扩展表均为可选，缺省即空描述。
 
 ---
 

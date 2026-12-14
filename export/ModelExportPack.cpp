@@ -10,7 +10,6 @@
 #include <cstring>
 #include <algorithm>
 #include <unordered_map>
-#include <fstream>
 
 namespace exporters
 {
@@ -31,8 +30,7 @@ namespace exporters
             MaterialTable  = 9,
             GeometryTable  = 10,
             StringPool     = 11,
-            GeometryViewTable = 12,
-            GeometryBlob      = 13,
+            ModelBoundsSummary = 20,
         };
 
 #pragma pack(push, 1)
@@ -99,13 +97,15 @@ namespace exporters
             uint32_t file_length;
         };
 
-        struct PackedGeometryView
+        // 整模型局部空间的汇总包围体（MDL2 表 20）。
+        struct PackedModelBoundsSummary
         {
-            int32_t  original_index;
-            uint32_t blob_offset;
-            uint32_t blob_size;
-            uint32_t blob_align;
+            float aabb_min[3];
+            float aabb_max[3];
+            float sphere_center[3];
+            float sphere_radius;
         };
+        static_assert(sizeof(PackedModelBoundsSummary) == 40, "PackedModelBoundsSummary must be 40 bytes");
 
         // Flat TRS for binary I/O — 40 bytes, independent of GLM alignment defines.
         // glm::vec3 is 16 bytes under GLM_FORCE_DEFAULT_ALIGNED_GENTYPES; using float[]
@@ -161,6 +161,47 @@ namespace exporters
                 out.push_back(f);
             }
             return out;
+        }
+
+        // 可选描述扩展表的装配结果。目前只填充 ModelBoundsSummary(20)；碰撞体、
+        // 多级凸包、阴影代理、灯光、挂点、骨骼/动画均为保留空接口，未来在
+        // WriteOptionalExtensionTables 中按需追加，不影响核心装配表。
+        struct OptionalExtensionTables
+        {
+            PackedModelBoundsSummary bounds_summary{};
+            bool has_bounds_summary = false;
+        };
+
+        static bool WriteOptionalExtensionTables(const ModelExportData &data,
+                                                 OptionalExtensionTables &out,
+                                                 std::string &err)
+        {
+            out = OptionalExtensionTables{};
+            err.clear();
+
+            if (data.modelBoundsIndex >= 0
+                && static_cast<std::size_t>(data.modelBoundsIndex) < data.boundsTable.size())
+            {
+                const BoundingVolumes &b = data.boundsTable[static_cast<std::size_t>(data.modelBoundsIndex)];
+                out.bounds_summary.aabb_min[0] = b.aabb.min.x;
+                out.bounds_summary.aabb_min[1] = b.aabb.min.y;
+                out.bounds_summary.aabb_min[2] = b.aabb.min.z;
+                out.bounds_summary.aabb_max[0] = b.aabb.max.x;
+                out.bounds_summary.aabb_max[1] = b.aabb.max.y;
+                out.bounds_summary.aabb_max[2] = b.aabb.max.z;
+                out.bounds_summary.sphere_center[0] = b.sphere.center.x;
+                out.bounds_summary.sphere_center[1] = b.sphere.center.y;
+                out.bounds_summary.sphere_center[2] = b.sphere.center.z;
+                out.bounds_summary.sphere_radius = b.sphere.radius;
+                out.has_bounds_summary = true;
+            }
+
+            // 预留：以下扩展表当前仅定义格式与空接口，不生成数据。
+            //   ShadowProxyDesc(21) / SimpleColliderTable(30) / ConvexHullLodTable(31)
+            //   ConvexHullTable(32) / 顶点/索引 Blob(33,34)
+            //   LightTable(40) / SocketTable(41) / Skeleton(50)/Joint(51)
+            //   AnimationClip(52)/AnimChannel(53)/AnimKeyframeBlob(54)
+            return true;
         }
 
         static bool WriteModelPackEntries(MiniPackBuilder &builder, const ModelExportData &data, const std::filesystem::path &pack_dir, std::string &err)
@@ -260,61 +301,17 @@ namespace exporters
                 geometries.push_back(pg);
             }
 
-            ByteStreamBuffer geometry_blob;
-            std::vector<PackedGeometryView> geometry_views;
-            geometry_views.reserve(data.geometries.size());
-
-            for (const auto &g : data.geometries)
-            {
-                const std::filesystem::path geo_path = pack_dir / g.file;
-                std::ifstream ifs(geo_path, std::ios::binary | std::ios::ate);
-                if (!ifs)
-                {
-                    err = std::string("Cannot open geometry file for ModelPayload: ") + geo_path.string();
-                    return false;
-                }
-
-                const std::streamsize sz = ifs.tellg();
-                if (sz < 0)
-                {
-                    err = std::string("Cannot query geometry file size for ModelPayload: ") + geo_path.string();
-                    return false;
-                }
-
-                ifs.seekg(0, std::ios::beg);
-
-                std::vector<uint8_t> geo_bytes(static_cast<size_t>(sz));
-                if (sz > 0 && !ifs.read(reinterpret_cast<char *>(geo_bytes.data()), sz))
-                {
-                    err = std::string("Cannot read geometry file for ModelPayload: ") + geo_path.string();
-                    return false;
-                }
-
-                const uint32_t blob_off = geometry_blob.append(
-                    geo_bytes.empty() ? nullptr : geo_bytes.data(),
-                    static_cast<uint32_t>(geo_bytes.size()),
-                    64);
-
-                PackedGeometryView gv{};
-                gv.original_index = g.originalIndex;
-                gv.blob_offset = blob_off;
-                gv.blob_size = static_cast<uint32_t>(geo_bytes.size());
-                gv.blob_align = 64;
-                geometry_views.push_back(gv);
-            }
-
-            std::cout << "[V2 Export] GeometryViewTable count=" << geometry_views.size()
-                      << " blob_total=" << geometry_blob.buf.size() << "\n";
-            for (std::size_t _gi = 0, _glim = std::min<std::size_t>(geometry_views.size(), 8); _gi < _glim; ++_gi)
-                std::cout << "[V2 Export]  geoview[" << _gi << "] orig=" << geometry_views[_gi].original_index
-                          << " off=" << geometry_views[_gi].blob_offset
-                          << " sz=" << geometry_views[_gi].blob_size
-                          << " file=" << data.geometries[_gi].file << "\n";
+            // 几何不内嵌进 .model：PrimitiveTable/GeometryTable 只保存外部 .geometry 引用。
+            (void)pack_dir;
 
             std::vector<PackedBounds> packed_bounds;
             packed_bounds.resize(data.boundsTable.size());
             for (size_t i = 0; i < data.boundsTable.size(); ++i)
                 data.boundsTable[i].Pack(&packed_bounds[i]);
+
+            OptionalExtensionTables optional_tables;
+            if (!WriteOptionalExtensionTables(data, optional_tables, err))
+                return false;
 
             const std::vector<uint8_t> name_table_bytes = BuildNameTableBytes(data.nameTable);
 
@@ -349,8 +346,10 @@ namespace exporters
             push_blob(ModelTableType::MaterialTable, materials.data(), static_cast<uint32_t>(materials.size() * sizeof(PackedMaterial)), sizeof(PackedMaterial), 16);
             push_blob(ModelTableType::GeometryTable, geometries.data(), static_cast<uint32_t>(geometries.size() * sizeof(PackedGeometry)), sizeof(PackedGeometry), 16);
             push_blob(ModelTableType::StringPool, string_pool.data(), static_cast<uint32_t>(string_pool.size()), 1, 16);
-            push_blob(ModelTableType::GeometryViewTable, geometry_views.data(), static_cast<uint32_t>(geometry_views.size() * sizeof(PackedGeometryView)), sizeof(PackedGeometryView), 16);
-            push_blob(ModelTableType::GeometryBlob, geometry_blob.buf.data(), static_cast<uint32_t>(geometry_blob.buf.size()), 1, 64);
+            if (optional_tables.has_bounds_summary)
+                push_blob(ModelTableType::ModelBoundsSummary, &optional_tables.bounds_summary,
+                          static_cast<uint32_t>(sizeof(PackedModelBoundsSummary)),
+                          static_cast<uint32_t>(sizeof(PackedModelBoundsSummary)), 16);
 
             std::cout << "[V2 Export] Blobs: " << blobs.size() << " tables\n";
             for (const auto &_b : blobs)
