@@ -44,7 +44,6 @@ typedef struct GLTFConvertOptions
 
     bool export_images;              // 是否导出并转换纹理 (默认 true)
     bool images_only;                // 是否仅导出纹理 (默认 false)
-    bool allow_u8_indices;           // 是否允许 8 位索引 (默认 false)
 
     GLTFNormalFormat normal_format;  // 法线导出格式 (默认 GLTF_NORMAL_V2UN8)
     bool export_tangent;             // 是否导出切线 (默认 false)

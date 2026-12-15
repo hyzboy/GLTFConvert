@@ -70,7 +70,6 @@ namespace exporters
         std::string source_absolute;
         std::string normal_format { "V2UN8" };
         bool export_images { true };
-        bool allow_u8_indices { false };
         bool export_tangent { false };
         bool build_meshlets { true };
         bool cluster_lod { false };

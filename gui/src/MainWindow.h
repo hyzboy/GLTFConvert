@@ -76,7 +76,6 @@ private:
     QComboBox *m_comboNormalFormat = nullptr;
     QCheckBox *m_chkMakeMeshlet = nullptr;
     QCheckBox *m_chkWithTangent = nullptr;
-    QCheckBox *m_chkAllowU8Indices = nullptr;
     QCheckBox *m_chkExportImages = nullptr;
     QCheckBox *m_chkImagesOnly = nullptr;
 

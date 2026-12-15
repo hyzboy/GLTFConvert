@@ -9,8 +9,6 @@ namespace gltf
 {
     bool ImportFastGLTF(const std::filesystem::path &inputPath,GLTFModel &outModel,const char *&error);
     // Allow enabling uint8 index buffers when importing. Default is false.
-    void SetAllowU8Indices(bool allow);
-    bool GetAllowU8Indices();
 
     void SetNormalExportFormat(pure::NormalExportFormat fmt);
     pure::NormalExportFormat GetNormalExportFormat();

@@ -104,7 +104,6 @@ namespace exporters
 
         ofs << "[import.options]\n";
         ofs << "export_images = " << BoolText(imp.export_images) << "\n";
-        ofs << "allow_u8_indices = " << BoolText(imp.allow_u8_indices) << "\n";
         ofs << "normal_format = \"" << EscapeString(imp.normal_format) << "\"\n";
         ofs << "export_tangent = " << BoolText(imp.export_tangent) << "\n";
         ofs << "build_meshlets = " << BoolText(imp.build_meshlets) << "\n";

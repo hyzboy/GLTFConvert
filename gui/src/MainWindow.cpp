@@ -154,9 +154,6 @@ void MainWindow::SetupUI()
     m_chkWithTangent = new QCheckBox(QStringLiteral("导出法线切线 (Tangent)"), paramsGroup);
     paramsLayout->addWidget(m_chkWithTangent, 2, 0, 1, 2);
 
-    m_chkAllowU8Indices = new QCheckBox(QStringLiteral("允许 uint8 索引缓冲区"), paramsGroup);
-    paramsLayout->addWidget(m_chkAllowU8Indices, 3, 0, 1, 2);
-
     m_chkExportImages = new QCheckBox(QStringLiteral("导出并调用 TexConv 转换纹理"), paramsGroup);
     m_chkExportImages->setChecked(true);
     paramsLayout->addWidget(m_chkExportImages, 4, 0, 1, 2);
@@ -327,7 +324,6 @@ void MainWindow::SetupConnections()
             m_chkExportImages->setEnabled(false);
             m_chkMakeMeshlet->setEnabled(false);
             m_chkWithTangent->setEnabled(false);
-            m_chkAllowU8Indices->setEnabled(false);
             m_comboNormalFormat->setEnabled(false);
             // 用户主动切到「仅纹理」：不生成网格，Cluster LOD 无意义，跟随关闭（同样是用户动作）
             if (m_chkClusterLod->isChecked())
@@ -341,7 +337,6 @@ void MainWindow::SetupConnections()
             m_chkExportImages->setEnabled(true);
             m_chkMakeMeshlet->setEnabled(true);
             m_chkWithTangent->setEnabled(true);
-            m_chkAllowU8Indices->setEnabled(true);
             m_comboNormalFormat->setEnabled(true);
         }
         UpdateLodControlsEnabled();
@@ -573,7 +568,6 @@ void MainWindow::SetControlsEnabled(bool enabled)
     m_comboNormalFormat->setEnabled(enabled && !m_chkImagesOnly->isChecked());
     m_chkMakeMeshlet->setEnabled(enabled && !m_chkImagesOnly->isChecked());
     m_chkWithTangent->setEnabled(enabled && !m_chkImagesOnly->isChecked());
-    m_chkAllowU8Indices->setEnabled(enabled && !m_chkImagesOnly->isChecked());
     m_chkExportImages->setEnabled(enabled && !m_chkImagesOnly->isChecked());
     m_chkImagesOnly->setEnabled(enabled);
 
@@ -681,7 +675,6 @@ void MainWindow::OnStartConvert()
     UIConvertOptions options;
     options.normal_format = m_comboNormalFormat->currentData().toInt();
     options.with_tangent = m_chkWithTangent->isChecked();
-    options.allow_u8_indices = m_chkAllowU8Indices->isChecked();
     options.make_meshlet = m_chkMakeMeshlet->isChecked();
     options.export_images = m_chkExportImages->isChecked();
     options.images_only = m_chkImagesOnly->isChecked();

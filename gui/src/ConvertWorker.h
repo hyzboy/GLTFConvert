@@ -17,7 +17,6 @@ struct UIConvertOptions
 {
     int normal_format = 0;      // 0: V2UN8, 1: V2HF, 2: V3F
     bool with_tangent = false;
-    bool allow_u8_indices = false;
     bool make_meshlet = true;
     bool export_images = true;
     bool images_only = false;

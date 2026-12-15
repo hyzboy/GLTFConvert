@@ -78,7 +78,6 @@ void ConvertWorker::Run()
         opts.config_file = configPath;
         opts.normal_format = static_cast<GLTFNormalFormat>(m_options.normal_format);
         opts.export_tangent = m_options.with_tangent;
-        opts.allow_u8_indices = m_options.allow_u8_indices;
         opts.build_meshlets = m_options.make_meshlet;
         opts.export_images = m_options.export_images;
         opts.images_only = m_options.images_only;

@@ -69,7 +69,6 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     std::memset(options, 0, sizeof(*options));
     options->export_images    = true;
     options->images_only      = false;
-    options->allow_u8_indices = false;
     options->normal_format    = GLTF_NORMAL_V2UN8;
     options->export_tangent   = false;
     options->build_meshlets   = true;
@@ -249,7 +248,6 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         exportImages = true;
     }
 
-    gltf::SetAllowU8Indices(options->allow_u8_indices);
     gltf::SetNormalExportFormat(static_cast<pure::NormalExportFormat>(options->normal_format));
     gltf::SetExportTangent(options->export_tangent);
     gltf::SetBuildMeshlets(options->build_meshlets);
@@ -321,7 +319,6 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         default:               import_info.normal_format = "V2UN8"; break;
         }
         import_info.export_images = options->export_images;
-        import_info.allow_u8_indices = options->allow_u8_indices;
         import_info.export_tangent = options->export_tangent;
         import_info.build_meshlets = options->build_meshlets;
         import_info.cluster_lod = options->cluster_lod;

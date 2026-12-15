@@ -15,21 +15,10 @@
 
 namespace gltf
 {
-    static bool g_allowU8Indices = false;
     static pure::NormalExportFormat g_normalExportFormat = pure::NormalExportFormat::V2UN8;
     static bool g_exportTangent = false;
     static bool g_buildMeshlets = true;
     static pure::ClusterLodParams g_clusterLodParams;
-
-    void SetAllowU8Indices(bool allow)
-    {
-        g_allowU8Indices = allow;
-    }
-
-    bool GetAllowU8Indices()
-    {
-        return g_allowU8Indices;
-    }
 
     void SetNormalExportFormat(pure::NormalExportFormat fmt)
     {
