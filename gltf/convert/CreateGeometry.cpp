@@ -13,6 +13,52 @@
 
 namespace gltf
 {
+    static void OptimizeStaticMesh(pure::Geometry &pg)
+    {
+        if (!pg.positions || pg.positions->empty() || !pg.indicesData || !pg.indices)
+            return;
+        if (pg.primitiveType != PrimitiveType::Triangles || pg.indices->indexType != IndexType::U32)
+            return;
+        const size_t index_count = pg.indices->count;
+        if (index_count == 0 || pg.indicesData->size() != index_count * sizeof(uint32_t))
+            return;
+        const size_t vertex_count = pg.positions->size();
+        if (vertex_count == 0) return;
+
+        uint32_t *indices = reinterpret_cast<uint32_t *>(pg.indicesData->data());
+        float *positions = reinterpret_cast<float *>(pg.positions->data());
+        meshopt_optimizeVertexCache(indices, indices, index_count, vertex_count);
+        meshopt_optimizeOverdraw(indices, indices, index_count, positions, vertex_count, sizeof(glm::vec3), 1.05f);
+        meshopt_optimizeVertexCache(indices, indices, index_count, vertex_count);
+
+        std::vector<uint32_t> remap(vertex_count);
+        const size_t used_vertices = meshopt_optimizeVertexFetchRemap(remap.data(), indices, index_count, vertex_count);
+        // meshopt uses ~0u as the sentinel for unreferenced vertices; give them slots after the used ones.
+        size_t next_slot = used_vertices;
+        for (size_t i = 0; i < vertex_count; ++i)
+            if (remap[i] == ~0u)
+                remap[i] = static_cast<uint32_t>(next_slot++);
+        for (size_t i = 0; i < index_count; ++i)
+            indices[i] = remap[indices[i]];
+
+        std::vector<glm::vec3> new_positions(vertex_count);
+        for (size_t i = 0; i < vertex_count; ++i)
+            new_positions[remap[i]] = (*pg.positions)[i];
+        *pg.positions = std::move(new_positions);
+
+        for (auto &attr : pg.attributes)
+        {
+            const uint32_t stride = GetStrideByFormat(attr.format);
+            if (stride == 0 || attr.data.size() != stride * vertex_count)
+                continue;
+            std::vector<std::byte> reordered(attr.data.size());
+            for (size_t i = 0; i < vertex_count; ++i)
+                std::memcpy(reordered.data() + static_cast<size_t>(remap[i]) * stride,
+                            attr.data.data() + i * stride, stride);
+            attr.data = std::move(reordered);
+        }
+    }
+
     bool CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map, const ConvertSettings &settings, std::vector<std::string> &build_reports, std::string &error)
     {
         dstGeometry.reserve(map.uniqueRepGeomPrimIdx.size());
@@ -396,6 +442,10 @@ namespace gltf
                         return fail("meshlet generation produced no meshlets");
                     }
                 }
+            }
+            else
+            {
+                OptimizeStaticMesh(pg);
             }
 
                 dstGeometry.push_back(std::move(pg));

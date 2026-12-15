@@ -72,6 +72,7 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     std::memset(options, 0, sizeof(*options));
     options->export_images    = true;
     options->images_only      = false;
+    options->stats_json       = false;
     options->normal_format    = GLTF_NORMAL_V2UN8;
     options->export_tangent   = false;
     options->build_meshlets   = true;
@@ -340,6 +341,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     }
     export_options.geometry.dgf_enabled = options->dgf_enabled;
     export_options.geometry.dgf_target_bits = options->dgf_target_bits;
+    export_options.write_stats_json = options->stats_json;
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");

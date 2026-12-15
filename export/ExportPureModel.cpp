@@ -15,9 +15,61 @@
 #include "MeshExporter.h" // added
 #include "ExportFileNames.h"
 #include "ModelExportToml.h"
+#include <nlohmann/json.hpp>
+#include <glm/glm.hpp>
 
 namespace exporters
 {
+    static void WriteStatsJson(const pure::Model &sm, const std::filesystem::path &targetDir, const std::string &baseName)
+    {
+        nlohmann::json j;
+        j["schema"] = 1;
+        j["source"] = sm.model_source;
+        j["counts"]["scenes"] = sm.scenes.size();
+        j["counts"]["nodes"] = sm.nodes.size();
+        j["counts"]["meshes"] = sm.meshes.size();
+        j["counts"]["primitives"] = sm.primitives.size();
+        j["counts"]["geometries"] = sm.geometry.size();
+        j["counts"]["materials"] = sm.materials.size();
+        j["counts"]["images"] = sm.images.size();
+        j["counts"]["textures"] = sm.textures.size();
+
+        size_t totalVertices = 0, totalTriangles = 0, totalClusters = 0, totalGroups = 0;
+        for (const auto &g : sm.geometry)
+        {
+            const size_t vc = g.positions ? g.positions->size() : (g.attributes.empty() ? 0 : g.attributes[0].count);
+            totalVertices += vc;
+            if (g.indices) totalTriangles += g.indices->count / 3;
+            if (g.meshlets)
+            {
+                totalClusters += g.meshlets->descriptors.size();
+                totalGroups += g.meshlets->lod_groups.size();
+            }
+        }
+        j["geometry"]["vertices"] = totalVertices;
+        j["geometry"]["triangles"] = totalTriangles;
+        j["geometry"]["clusters"] = totalClusters;
+        j["geometry"]["lod_groups"] = totalGroups;
+        j["geometry"]["dgf_enabled"] = false;
+
+        bool first = true;
+        glm::vec3 bmin(0), bmax(0);
+        for (const auto &g : sm.geometry)
+        {
+            const auto &aabb = g.bounding_volume.aabb;
+            if (first) { bmin = aabb.min; bmax = aabb.max; first = false; }
+            else { bmin = glm::min(bmin, aabb.min); bmax = glm::max(bmax, aabb.max); }
+        }
+        if (!first)
+        {
+            j["bounds"]["aabb_min"] = { bmin.x, bmin.y, bmin.z };
+            j["bounds"]["aabb_max"] = { bmax.x, bmax.y, bmax.z };
+            j["bounds"]["size"] = { bmax.x - bmin.x, bmax.y - bmin.y, bmax.z - bmin.z };
+        }
+        const std::filesystem::path path = targetDir / (baseName + ".stats.json");
+        std::ofstream ofs(path, std::ios::binary);
+        if (ofs) ofs << j.dump(2);
+    }
     void ExportGeometries(pure::Model *model,const std::filesystem::path &targetDir,
                           const pure::GeometryExportOptions &options);
 
@@ -102,6 +154,8 @@ namespace exporters
         if(!ExportNativeMaterials(sm,targetDir)) return false;
         ExportGeometries(&sm,targetDir,exportOptions.geometry);
         if(!ExportMeshes(sm,targetDir)) return false;
+        if(exportOptions.write_stats_json)
+            WriteStatsJson(sm,targetDir,baseName);
 
         if(exportImagesFlag)
         {

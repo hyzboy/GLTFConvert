@@ -16,6 +16,7 @@ static void PrintUsage()
               << "Options:\n"
               << "  --no-images                 Skip exporting/converting textures\n"
               << "  --images-only               Only export textures, skip geometry/scenes\n"
+              << "  --stats-json                Write <base>.stats.json conversion statistics\n"
               << "  --normal-v2un8 (default)    Export normals as 2-component UNorm8 octahedral format\n"
               << "  --normal-v2hf               Export normals as 2-component half-float\n"
               << "  --normal-v3f                Export normals as 3-component float3\n"
@@ -135,6 +136,7 @@ int main(int argc, char *argv[])
         }
         if (a == "--no-images") { options.export_images = false; continue; }
         if (a == "--images-only") { options.images_only = true; continue; }
+        if (a == "--stats-json") { options.stats_json = true; continue; }
         if (a == "--normal-v2un8" || a == "--normal-format=v2un8") { options.normal_format = GLTF_NORMAL_V2UN8; continue; }
         if (a == "--normal-v2hf" || a == "--normal-format=v2hf") { options.normal_format = GLTF_NORMAL_V2HF; continue; }
         if (a == "--normal-v3f" || a == "--normal-format=v3f") { options.normal_format = GLTF_NORMAL_V3F; continue; }

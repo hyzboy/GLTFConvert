@@ -91,6 +91,7 @@ namespace exporters
     {
         ModelImportInfo import_info;
         pure::GeometryExportOptions geometry;
+        bool write_stats_json = false;
     };
 
     ModelExportData BuildModelExportData(const pure::Model &model,
