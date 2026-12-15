@@ -90,12 +90,20 @@ namespace gltf
                 {
                     ac.target_count = static_cast<uint32_t>(ch.interpolation == 2 ? (per_key / 3) : per_key);
                 }
-                if (ch.path == 0 || ch.path == 2) // T/S: vec3 per keyframe
+                if (ch.path == 0) // T: (x,y,z) -> (x,-z,y)
                 {
                     for (size_t i = 0; i + 2 < ac.values.size(); i += 3)
                     {
                         const float x = ac.values[i], y = ac.values[i + 1], z = ac.values[i + 2];
                         ac.values[i] = x; ac.values[i + 1] = -z; ac.values[i + 2] = y;
+                    }
+                }
+                else if (ch.path == 2) // S: 轴向缩放在 R·diag(s)·R⁻¹ 下为 (x,z,y)，不能带入负号
+                {
+                    for (size_t i = 0; i + 2 < ac.values.size(); i += 3)
+                    {
+                        const float x = ac.values[i], y = ac.values[i + 1], z = ac.values[i + 2];
+                        ac.values[i] = x; ac.values[i + 1] = z; ac.values[i + 2] = y;
                     }
                 }
                 else if (ch.path == 1) // R: quaternion (x,y,z,w)

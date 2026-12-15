@@ -57,6 +57,47 @@ namespace gltf
                             attr.data.data() + i * stride, stride);
             attr.data = std::move(reordered);
         }
+
+        // 顶点重排必须同样作用于蒙皮流与 Morph 目标，否则属性与位置索引错位。
+        if (pg.skin)
+        {
+            pure::SkinStream &skin = *pg.skin;
+            if (skin.vertex_count == vertex_count && skin.joints_per_vertex == 4
+                && skin.joints.size() == vertex_count * 4
+                && skin.weights.size() == vertex_count * 4)
+            {
+                std::vector<uint16_t> new_joints(skin.joints.size());
+                std::vector<float> new_weights(skin.weights.size());
+                for (size_t i = 0; i < vertex_count; ++i)
+                {
+                    const size_t dst = static_cast<size_t>(remap[i]) * 4;
+                    const size_t src = i * 4;
+                    for (size_t k = 0; k < 4; ++k)
+                    {
+                        new_joints[dst + k] = skin.joints[src + k];
+                        new_weights[dst + k] = skin.weights[src + k];
+                    }
+                }
+                skin.joints = std::move(new_joints);
+                skin.weights = std::move(new_weights);
+            }
+        }
+        for (auto &mt : pg.morph_targets)
+        {
+            auto remap_dense = [&](std::vector<float> &v, size_t stride)
+            {
+                if (v.size() != vertex_count * stride)
+                    return;
+                std::vector<float> reordered(v.size());
+                for (size_t i = 0; i < vertex_count; ++i)
+                    for (size_t k = 0; k < stride; ++k)
+                        reordered[static_cast<size_t>(remap[i]) * stride + k] = v[i * stride + k];
+                v = std::move(reordered);
+            };
+            remap_dense(mt.positions, 3);
+            remap_dense(mt.normals, 3);
+            remap_dense(mt.tangents, 3);
+        }
     }
 
     bool CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map, const ConvertSettings &settings, std::vector<std::string> &build_reports, std::string &error)
