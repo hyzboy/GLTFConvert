@@ -401,7 +401,7 @@ def classify_required(gltf):
 
 
 def find_scene_jsons(outdir):
-    """产物里**全部**场景描述：`<outdir>/<模型名>.StaticMesh/<base>[.sceneN].model.toml`。
+    """产物里**全部**场景描述：`<outdir>/<模型名>.ModelAsset/<base>[.sceneN].model.toml`。
 
     A4 起转换器把源文件的**每个场景**都导出（多场景命名 `scene<N>`，单场景输出 `<base>.model.toml`），
     所以这里返回列表；用 kind=model 且含 nodes 判定是不是场景文件。

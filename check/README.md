@@ -108,7 +108,7 @@ ctest --test-dir build/src/Tools/GLTFConvert -C Debug -R GLTFConvertTransformCha
 - **节点变换只有 TRS**：`nodes[i].trs` = `trsTable` 下标（缺省 = 单位变换）；**没有** `matrixTable`/`localM`/`worldM`
   （T5 起产物不存矩阵）。节点 local = 该 TRS 展开，world 由父链组合：`world = 父world × local`。
 - `trsTable[i].r`：**`[w, x, y, z]`** —— 与 glTF 文件里的 `[x, y, z, w]` **相反**，读的时候必须换序。
-- 产物路径：`<outdir>/<模型名>.StaticMesh/<base>.model.toml`（多场景时为 `<base>.sceneN.model.toml`），
+- 产物路径：`<outdir>/<模型名>.ModelAsset/<base>.model.toml`（多场景时为 `<base>.sceneN.model.toml`），
   节点/TRS/包围体/几何表均在其中；几何顶点与包围体同时写入 `<base>[.<index>].geometry`。
 - 顶点数据被旋转后，`boundsTable` 是**世界空间** AABB（`worldM · (R·v)`），不是节点局部。
 

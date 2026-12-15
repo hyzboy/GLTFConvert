@@ -106,7 +106,7 @@ namespace exporters
         std::filesystem::create_directories(baseDir,ec);
 
         const std::string baseName=stem_noext(sm.model_source);
-        std::filesystem::path targetDir=baseDir/(baseName+".StaticMesh");
+        std::filesystem::path targetDir=baseDir/(baseName+".ModelAsset");
         std::filesystem::create_directories(targetDir,ec);
 
         const std::size_t sceneIndex = SelectDefaultScene(sm);

@@ -2,7 +2,7 @@
 
 ## 概述
 
-**GLTFConvert** 是 ULRE 引擎工具链中的 3D 资产转换器，负责将标准 `.gltf` / `.glb` 模型文件转换为引擎专用的 **Pure Model** 格式，并输出到 `.StaticMesh` 目录中。核心逻辑位于 C ABI 动态库 `GLTFConvertCore`，由命令行程序 `GLTFConvert` 与 Qt6 GUI（`GLTFConvertQt`，可选）共用。基于 C++20 标准构建，目标平台为 Windows/MSVC，同时支持 GCC/Clang。
+**GLTFConvert** 是 ULRE 引擎工具链中的 3D 资产转换器，负责将标准 `.gltf` / `.glb` 模型文件转换为引擎专用的 **Pure Model** 格式，并输出到 `.ModelAsset` 目录中。核心逻辑位于 C ABI 动态库 `GLTFConvertCore`，由命令行程序 `GLTFConvert` 与 Qt6 GUI（`GLTFConvertQt`，可选）共用。基于 C++20 标准构建，目标平台为 Windows/MSVC，同时支持 GCC/Clang。
 
 ---
 
@@ -294,7 +294,7 @@ struct PBRMaterial : Material {
 
 ## 输出格式
 
-所有文件输出到 `<output_dir>/<baseName>.StaticMesh/` 目录下。
+所有文件输出到 `<output_dir>/<baseName>.ModelAsset/` 目录下。
 
 ### 文件命名规则
 
@@ -379,7 +379,7 @@ normal_scale = 1.0
 
 GLTFConvert 输出可读的作者态 TOML，不直接生成运行时 `.model`。`[import]` 保存输入 `.gltf` / `.glb` 的原始路径、绝对路径兜底、`scene_index` 与关键导出参数，供未来 Re-import 工具使用。烘焙器忽略 `[import]`，不会把源场景文件作为运行时依赖。
 
-模型结构以 `[[names]]`、`[[trs]]`、`[[bounds]]`、`[[nodes]]`、`[[geometries]]`、`[[materials]]`、`[[primitives]]` 记录；`file`、`recipe`、`data` 为相对 `.StaticMesh` 目录的路径。未实现的碰撞体、阴影代理、骨骼与动画能力目前只保留未来扩展位置，不输出或消费虚构数据。
+模型结构以 `[[names]]`、`[[trs]]`、`[[bounds]]`、`[[nodes]]`、`[[geometries]]`、`[[materials]]`、`[[primitives]]` 记录；`file`、`recipe`、`data` 为相对 `.ModelAsset` 目录的路径。未实现的碰撞体、阴影代理、骨骼与动画能力目前只保留未来扩展位置，不输出或消费虚构数据。
 
 单场景输出 `<base>.model.toml`；多场景按索引输出 `<base>.sceneN.model.toml`。离线 `AssetBakeTool` 将其与 `.recipe.toml`、`.material_data.toml` 烘焙为运行时 GUID 二进制 `.model`、`.recipe.fb`、`.material_data.fb`。
 
