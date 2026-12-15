@@ -33,7 +33,7 @@ endif()
 
 message(STATUS "Using Vulkan SDK GLM: ${GLTF_GLM_INCLUDE_DIR}")
 
-option(USE_STATIC_CRT "Use static C runtime (MSVC: /MT, others: -static-libgcc -static-libstdc++)" ON)
+option(USE_STATIC_CRT "Use static C runtime (MSVC: /MT, others: -static-libgcc -static-libstdc++)" OFF)
 
 find_path(MINIPACK_WRITER NAMES mini_pack_builder.h PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../MiniPack")
 
@@ -416,25 +416,14 @@ endif()
 
 if (MSVC)
     if(USE_STATIC_CRT)
-        message(STATUS "Using static runtime on MSVC toolchain")
-        message(WARNING
-            "USE_STATIC_CRT=ON：GLTFConvertCore 会链接静态 CRT，而 vcpkg 的 fastgltf 是按动态 CRT "
-            "构建的 ⇒ 内存由动态堆分配、静态堆释放。实测任意 glTF 都在 \"Loading model\" 之后弹 "
-            "`Debug Assertion Failed! debug_heap.cpp(996) __acrt_first_block == header` 并以 0x80000003 结束。"
-            "如需该工具链，请用 -DUSE_STATIC_CRT=OFF 重新配置。")
-        set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET DGFLib PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        set_property(TARGET DGFBaker PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        # vcpkg 的 fastgltf 按动态 CRT 构建；静态 CRT 会让 fastgltf 分配的对象由本模块的
+        # 静态堆释放，触发 mismatched-free 崩溃（Debug 弹框、Release 静默损坏），因此直接拒绝。
+        message(FATAL_ERROR
+            "USE_STATIC_CRT=ON is not supported on MSVC: vcpkg fastgltf is built with the dynamic CRT, "
+            "so mixing runtimes causes mismatched heap free (crash after 'Loading model'). "
+            "Reconfigure with -DUSE_STATIC_CRT=OFF.")
     else()
-        # 必须与 vcpkg x64-windows 三元组（动态 CRT）一致，否则 fastgltf 分配的对象
-        # 会被本模块的静态 CRT 堆释放，触发 mismatched-free 断言（Debug 弹框、Release 静默损坏）。
-        # 症状（2026-12 实测）：`USE_STATIC_CRT=ON` 时任意 glTF 转换都在 "Loading model" 之后
-        # 弹 `Debug Assertion Failed! ... debug_heap.cpp(996) __acrt_first_block == header`
-        # （调用栈 `~Asset` → `~AssetInfo` → `~basic_string`），进程以 0x80000003 结束。
-        # 这条缓存项不在工程里声明，容易被 cmake-gui 误开 ⇒ 复现时先看它。
+        # 与 vcpkg x64-windows 三元组（动态 CRT）保持一致。
         set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
