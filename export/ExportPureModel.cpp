@@ -166,6 +166,8 @@ namespace exporters
             if (exportOptions.with_skeleton) ExportSkeletons(sm, targetDir);
             if (exportOptions.with_anim) ExportAnimations(sm, targetDir);
         }
+        const std::vector<std::string> collisionFiles =
+            (exportOptions.collision_mode != 0) ? ListCollisionFiles(sm) : std::vector<std::string>{};
         if(!ExportMeshes(sm,targetDir)) return false;
         if(exportOptions.write_stats_json)
             WriteStatsJson(sm,targetDir,baseName);
@@ -193,7 +195,7 @@ namespace exporters
                 auto data=BuildModelExportData(sm,si,baseName);
 
                 auto tomlPath=targetDir/MakeModelTomlFileName(baseName,sceneName);
-                if(!WriteModelToml(data,si,tomlPath,exportOptions.import_info)) return false;
+                if(!WriteModelToml(data,si,tomlPath,exportOptions.import_info,collisionFiles)) return false;
             }
         }
 

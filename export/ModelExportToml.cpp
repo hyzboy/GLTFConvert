@@ -81,7 +81,8 @@ namespace exporters
 
     bool WriteModelToml(const ModelExportData &data, std::size_t sceneIndex,
                         const std::filesystem::path &filePath,
-                        const ModelImportInfo &imp)
+                        const ModelImportInfo &imp,
+                        const std::vector<std::string> &collisionFiles)
     {
 
         std::ofstream ofs(filePath, std::ios::binary);
@@ -119,6 +120,25 @@ namespace exporters
         ofs << "lod_boundary_lock_triangles = " << BoolText(imp.lod_boundary_lock_triangles) << "\n";
         ofs << "dgf_enabled = " << BoolText(imp.dgf_enabled) << "\n";
         ofs << "dgf_target_bits = " << imp.dgf_target_bits << "\n\n";
+
+        if (!collisionFiles.empty())
+        {
+            ofs << "[collision]\n";
+            if (collisionFiles.size() == 1)
+            {
+                ofs << "file = \"" << EscapeString(collisionFiles[0]) << "\"\n\n";
+            }
+            else
+            {
+                ofs << "files = [";
+                for (size_t i = 0; i < collisionFiles.size(); ++i)
+                {
+                    if (i) ofs << ", ";
+                    ofs << "\"" << EscapeString(collisionFiles[i]) << "\"";
+                }
+                ofs << "]\n\n";
+            }
+        }
 
         ofs << "[model]\n";
         ofs << "name_index = " << data.modelNameIndex << "\n";
