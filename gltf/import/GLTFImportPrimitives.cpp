@@ -157,11 +157,14 @@ namespace gltf
         return false;
     }
 
-    bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error)
+    bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error,
+                          const std::vector<size_t> &excludedMeshes)
     {
         const auto fail = [&](const char *message) { error=message; return false; };
-        for(const auto &mesh:asset.meshes)
+        for(size_t mesh_i=0; mesh_i<asset.meshes.size(); ++mesh_i)
         {
+            if(std::find(excludedMeshes.begin(),excludedMeshes.end(),mesh_i)!=excludedMeshes.end()) continue;
+            const auto &mesh=asset.meshes[mesh_i];
             for(const auto &prim:mesh.primitives)
             {
                 if(prim.type!=fastgltf::PrimitiveType::Points

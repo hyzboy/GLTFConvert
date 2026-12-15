@@ -195,7 +195,7 @@ namespace exporters
                 auto data=BuildModelExportData(sm,si,baseName);
 
                 auto tomlPath=targetDir/MakeModelTomlFileName(baseName,sceneName);
-                if(!WriteModelToml(data,si,tomlPath,exportOptions.import_info,collisionFiles)) return false;
+                if(!WriteModelToml(data,si,tomlPath,exportOptions.import_info,collisionFiles,sm.simple_colliders)) return false;
             }
         }
 

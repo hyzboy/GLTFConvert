@@ -1,6 +1,7 @@
 #include "ModelExportToml.h"
 #include "ModelExportData.h"
 #include "math/BoundingVolumes.h"
+#include "pure/Model.h"
 
 #include <cmath>
 #include <fstream>
@@ -82,7 +83,8 @@ namespace exporters
     bool WriteModelToml(const ModelExportData &data, std::size_t sceneIndex,
                         const std::filesystem::path &filePath,
                         const ModelImportInfo &imp,
-                        const std::vector<std::string> &collisionFiles)
+                        const std::vector<std::string> &collisionFiles,
+                        const std::vector<pure::SimpleCollider> &simpleColliders)
     {
 
         std::ofstream ofs(filePath, std::ios::binary);
@@ -138,6 +140,27 @@ namespace exporters
                 }
                 ofs << "]\n\n";
             }
+        }
+
+        for (const auto &c : simpleColliders)
+        {
+            const char *shape = "box";
+            if (c.shape == pure::SimpleColliderShape::Sphere) shape = "sphere";
+            else if (c.shape == pure::SimpleColliderShape::Capsule) shape = "capsule";
+            ofs << "[[collision_primitives]]\n";
+            ofs << "shape = \"" << shape << "\"\n";
+            ofs << "center = " << Vec3(c.center) << "\n";
+            ofs << "rotation = " << Vec3(c.rotation) << "\n";
+            if (c.shape == pure::SimpleColliderShape::Box)
+                ofs << "half_extents = " << Vec3(c.half_extents) << "\n";
+            else if (c.shape == pure::SimpleColliderShape::Sphere)
+                ofs << "radius = " << FloatText(c.radius) << "\n";
+            else
+            {
+                ofs << "radius = " << FloatText(c.radius) << "\n";
+                ofs << "half_height = " << FloatText(c.half_height) << "\n";
+            }
+            ofs << "\n";
         }
 
         ofs << "[model]\n";

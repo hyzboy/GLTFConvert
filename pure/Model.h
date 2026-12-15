@@ -41,6 +41,25 @@ namespace pure
         std::vector<AnimChannelAsset> channels;
     };
 
+    enum class SimpleColliderShape : uint8_t
+    {
+        Box = 0,
+        Sphere = 1,
+        Capsule = 2
+    };
+
+    // Simple collision primitive exported into .model.toml [[collision_primitives]],
+    // later baked into the .model MiniPack SimpleColliderTable.
+    struct SimpleCollider
+    {
+        SimpleColliderShape shape = SimpleColliderShape::Box;
+        glm::vec3 center{ 0.0f };
+        glm::vec3 half_extents{ 0.0f };
+        glm::vec3 rotation{ 0.0f }; // euler XYZ radians (Jolt sEulerAngles convention)
+        float radius = 0.0f;
+        float half_height = 0.0f;
+    };
+
     struct Model
     {
         std::string model_source;
@@ -56,6 +75,7 @@ namespace pure
         std::vector<Sampler> samplers;
         std::vector<SkinAsset> skins;
         std::vector<AnimAsset> animations;
+        std::vector<SimpleCollider> simple_colliders;
 
         std::string GetBaseName() const
         {

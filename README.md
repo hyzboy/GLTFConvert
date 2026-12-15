@@ -89,7 +89,7 @@ GLTFConvert [options] <input.gltf|.glb> [output_dir]
 | `--stats-json` | 输出 `<base>.stats.json` 转换统计（顶点/三角/Cluster/包围盒等） |
 | `--shadow-proxy` | 导出仅位置减面的 `<base>[.<idx>].shadow.geometry` 阴影代理 |
 | `--discrete-lod[=N]` | 导出传统离散 LOD `<base>[.<idx>].lodN.geometry`（默认 3 级） |
-| `--collision=none\|trimesh\|convex\|vhacd` | 导出独立 `<base>[.<idx>].collision`（MiniPack），不入 `.model` 二进制 |
+| `--collision=none\|trimesh\|convex\|vhacd` | 导出独立 `<base>[.<idx>].collision`（MiniPack v2，含 `CollisionHulls` 每凸包区间；确定性单线程），并在 `.model.toml` 记录 `[collision]` 引用。`UBX_`/`USP_`/`UCP_` 前缀节点自动提取为 `.model.toml` `[[collision_primitives]]`（Box/Sphere/Capsule）且不渲染 |
 | `--with-skin` | 将 `JOINTS_0`/`WEIGHTS_0` 归一化为 `.geometry` 独立 MiniPack 块 `skin_meta`/`skin_joints`/`skin_weights` |
 | `--with-morph` | 将 glTF morph targets 导出为 `.geometry` 独立块 `morph_meta`/`morph_target_*`（Y-up→Z-up） |
 | `--with-skeleton` | 导出独立可复用 `.skeleton`（关节树、Bind Pose TRS、Z-up 逆绑定矩阵） |

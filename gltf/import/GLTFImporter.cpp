@@ -9,6 +9,7 @@
 #include "gltf/GLTFNode.h"
 #include "gltf/GLTFScene.h"
 #include "gltf/GLTFModel.h"
+#include <algorithm>
 #include "gltf/import/GLTFExtensions.h"
 #include "gltf/import/GLTFImporter.h"
 
@@ -16,8 +17,10 @@ namespace gltf
 {
     // Forward declarations (headers removed)
     void ImportMaterials(const fastgltf::Asset &asset,std::vector<GLTFMaterial> &materials);
-    bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error);
-    void ImportMeshes(const fastgltf::Asset &asset,std::vector<GLTFMesh> &meshes);
+    bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error,
+                          const std::vector<size_t> &excludedMeshes);
+    void ImportMeshes(const fastgltf::Asset &asset,std::vector<GLTFMesh> &meshes,
+                      const std::vector<size_t> &excludedMeshes);
     bool ImportNodes(const fastgltf::Asset &asset,std::vector<GLTFNode> &nodes);
     void ImportScenes(const fastgltf::Asset &asset,std::vector<GLTFScene> &scenes);
     void RotatePrimitivesYUpToZUp(std::vector<GLTFPrimitive> &primitives);
@@ -73,17 +76,29 @@ namespace gltf
         outModel.source=std::filesystem::absolute(inputPath).string();
 
         ImportMaterials(asset,outModel.materials);
-        outModel.primitives.clear();
-        outModel.primitives.reserve([&] { std::size_t c=0; for(auto &m:asset.meshes) c+=m.primitives.size(); return c; }());
-        if(!ImportPrimitives(asset,outModel.primitives,error))
-            return false;
-        ImportMeshes(asset,outModel.meshes);
         if(!ImportNodes(asset,outModel.nodes))
         {
             std::cerr<<"[Import] 转换中止：节点局部变换无法用 TRS 表示（原因见上），已放弃本次转换\n";
             return false;
         }
+        std::vector<size_t> excludedMeshes;
+        std::vector<size_t> collisionNodes;
+        ExtractSimpleColliders(asset,outModel.nodes,outModel.simple_colliders,excludedMeshes,collisionNodes);
+        outModel.primitives.clear();
+        outModel.primitives.reserve([&] { std::size_t c=0; for(auto &m:asset.meshes) c+=m.primitives.size(); return c; }());
+        if(!ImportPrimitives(asset,outModel.primitives,error,excludedMeshes))
+            return false;
+        ImportMeshes(asset,outModel.meshes,excludedMeshes);
         ImportScenes(asset,outModel.scenes);
+        // Remove collision helper nodes from scene hierarchy.
+        for(auto &n:outModel.nodes)
+            n.children.erase(std::remove_if(n.children.begin(),n.children.end(),
+                [&](size_t c){ return std::find(collisionNodes.begin(),collisionNodes.end(),c)!=collisionNodes.end(); }),
+                n.children.end());
+        for(auto &s:outModel.scenes)
+            s.nodes.erase(std::remove_if(s.nodes.begin(),s.nodes.end(),
+                [&](size_t c){ return std::find(collisionNodes.begin(),collisionNodes.end(),c)!=collisionNodes.end(); }),
+                s.nodes.end());
         outModel.default_scene=static_cast<int32_t>(asset.defaultScene.value_or(0));
         ImportImages(asset,outModel.images);
         ImportTextures(asset,outModel.textures);

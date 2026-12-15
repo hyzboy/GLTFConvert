@@ -11,6 +11,7 @@
 #include "gltf/GLTFImage.h"
 #include "gltf/GLTFTexture.h"
 #include "gltf/GLTFSampler.h"
+#include "pure/Model.h"
 
 struct GLTFSkin
 {
@@ -56,4 +57,5 @@ struct GLTFModel
     std::vector<GLTFSampler> samplers; // imported samplers
     std::vector<GLTFSkin> skins;
     std::vector<GLTFAnimation> animations;
+    std::vector<pure::SimpleCollider> simple_colliders;
 };

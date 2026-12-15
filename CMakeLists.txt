@@ -166,6 +166,7 @@ set(GLTF_IMPORT_FILES
     gltf/import/GLTFExtensions.h
     gltf/import/GLTFImporter.cpp
     gltf/import/GLTFImportSkinAnim.cpp
+    gltf/import/GLTFImportSimpleCollision.cpp
     gltf/import/GLTFImporter.h
     gltf/import/GLTF2Pure.cpp
     gltf/import/SamplerMapping.cpp

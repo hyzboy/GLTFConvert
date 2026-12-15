@@ -138,6 +138,7 @@ namespace gltf
         gltf::BuildMeshes(dst.meshes, src.meshes);
         CopySkins(src, dst);
         CopyAnimations(src, dst);
+        dst.simple_colliders = src.simple_colliders;
 
         // compute mesh-level bounds from geometry positions
         convert::ComputeMeshBounds(dst);
