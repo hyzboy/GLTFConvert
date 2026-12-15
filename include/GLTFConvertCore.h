@@ -48,6 +48,7 @@ typedef struct GLTFConvertOptions
     bool shadow_proxy;               // 是否导出位置-only 阴影代理 .shadow.geometry (默认 false)
     bool discrete_lod;               // 是否导出传统离散 LOD .lodN.geometry (默认 false)
     int  discrete_lod_levels;        // 离散 LOD 级数 (默认 3)
+    int  collision_mode;             // 0=none 1=trimesh 2=convex 3=vhacd (默认 0)
 
     GLTFNormalFormat normal_format;  // 法线导出格式 (默认 GLTF_NORMAL_V2UN8)
     bool export_tangent;             // 是否导出切线 (默认 false)

@@ -76,6 +76,7 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->shadow_proxy     = false;
     options->discrete_lod     = false;
     options->discrete_lod_levels = 3;
+    options->collision_mode   = 0;
     options->normal_format    = GLTF_NORMAL_V2UN8;
     options->export_tangent   = false;
     options->build_meshlets   = true;
@@ -348,6 +349,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     export_options.shadow_proxy = options->shadow_proxy;
     export_options.discrete_lod = options->discrete_lod;
     export_options.discrete_lod_levels = options->discrete_lod_levels;
+    export_options.collision_mode = options->collision_mode;
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");

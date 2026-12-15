@@ -95,6 +95,7 @@ namespace exporters
         bool shadow_proxy = false;
         bool discrete_lod = false;
         int discrete_lod_levels = 3;
+        int collision_mode = 0;
     };
 
     ModelExportData BuildModelExportData(const pure::Model &model,

@@ -239,6 +239,8 @@ set(EXPORT_FILES
     export/ExportGeometries.cpp
     export/ExportProxies.cpp
     export/ExportProxies.h
+    export/ExportCollision.cpp
+    export/ExportCollision.h
     export/ExportPureModel.cpp
     export/ExportImages.cpp
     export/ExportImages.h
