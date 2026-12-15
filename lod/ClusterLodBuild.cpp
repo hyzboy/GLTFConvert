@@ -1526,29 +1526,4 @@ namespace lod
         return std::string(buf);
     }
 
-    namespace
-    {
-        std::vector<std::string>& BuildReports()
-        {
-            // 转换是单线程顺序流程，无需加锁（与 CreateGeometry 里 g_dynamic_error 同一假设）。
-            static std::vector<std::string> reports;
-            return reports;
-        }
-    } // namespace
-
-    void AppendBuildReport(const std::string& line)
-    {
-        BuildReports().push_back(line);
-    }
-
-    const std::vector<std::string>& GetBuildReports()
-    {
-        return BuildReports();
-    }
-
-    void ClearBuildReports()
-    {
-        BuildReports().clear();
-    }
-
 } // namespace lod

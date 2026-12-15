@@ -4,6 +4,7 @@
 #include "gltf/convert/UniqueGeometryMapping.h"
 #include "gltf/convert/ComputeMeshBounds.h"
 #include "gltf/import/SamplerMapping.h"
+#include "gltf/ConvertSettings.h"
 
 namespace gltf
 {
@@ -14,11 +15,11 @@ namespace gltf
     void                    CopyImages(                         std::vector<pure::Image> &        dstImages,      const std::vector<GLTFImage> &      srcImages);
     void                    CopyTextures(                       std::vector<pure::Texture> &      dstTextures,    const std::vector<GLTFTexture> &    srcTextures);
     UniqueGeometryMapping   BuildUniqueGeometryMapping(const    std::vector<GLTFPrimitive> &prims);
-    bool                    CreateUniqueGeometryEntries(        std::vector<pure::Geometry> &     dstGeometry,    const std::vector<GLTFPrimitive> &  prims,      const gltf::UniqueGeometryMapping &map, const char *&error);
+    bool                    CreateUniqueGeometryEntries(        std::vector<pure::Geometry> &     dstGeometry,    const std::vector<GLTFPrimitive> &  prims,      const gltf::UniqueGeometryMapping &map, const ConvertSettings &settings, std::vector<std::string> &build_reports, std::string &error);
     void                    BuildPrimitives(                    std::vector<pure::Primitive> &    dst,            const std::vector<GLTFPrimitive> &  prims,      const gltf::UniqueGeometryMapping &map);
     void                    BuildMeshes(                        std::vector<pure::Mesh> &         dstMeshes,      const std::vector<GLTFMesh> &       srcMeshes);
 
-    bool ConvertFromGLTF(const GLTFModel &src, pure::Model &dst, const char *&error)
+    bool ConvertFromGLTF(const GLTFModel &src, pure::Model &dst, const ConvertSettings &settings, std::vector<std::string> &build_reports, std::string &error)
     {
         dst.model_source = src.source;
 
@@ -33,7 +34,7 @@ namespace gltf
         gltf::CopyNodes(dst.nodes, src.nodes);
 
         auto uniqueMap = gltf::BuildUniqueGeometryMapping(src.primitives);
-        if (!gltf::CreateUniqueGeometryEntries(dst.geometry, src.primitives, uniqueMap, error))
+        if (!gltf::CreateUniqueGeometryEntries(dst.geometry, src.primitives, uniqueMap, settings, build_reports, error))
             return false;
         gltf::BuildPrimitives(dst.primitives, src.primitives, uniqueMap);
         gltf::BuildMeshes(dst.meshes, src.meshes);

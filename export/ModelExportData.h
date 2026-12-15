@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 #include "math/BoundingVolumes.h"
 #include "math/TRS.h"
+#include "pure/Geometry.h"
 
 namespace pure { struct Model; }
 
@@ -86,13 +87,17 @@ namespace exporters
         int32_t dgf_target_bits { 12 };
     };
 
-    void SetModelImportInfo(const ModelImportInfo &info);
-    const ModelImportInfo &GetModelImportInfo();
+    struct ExportOptions
+    {
+        ModelImportInfo import_info;
+        pure::GeometryExportOptions geometry;
+    };
 
     ModelExportData BuildModelExportData(const pure::Model &model,
                                          std::size_t sceneIndex,
                                          const std::string &geometryBaseName);
 
     bool WriteModelToml(const ModelExportData &data, std::size_t sceneIndex,
-                        const std::filesystem::path &filePath);
+                        const std::filesystem::path &filePath,
+                        const ModelImportInfo &importInfo);
 }

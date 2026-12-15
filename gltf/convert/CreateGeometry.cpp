@@ -7,28 +7,20 @@
 #include "pure/GeometryIndicesMeta.h"
 #include "gltf/convert/UniqueGeometryMapping.h"
 #include "common/VertexCompression.h"
-#include "gltf/import/GLTFImporter.h"
+#include "gltf/ConvertSettings.h"
 #include "lod/ClusterLodBuild.h"
 #include <meshoptimizer.h>
 
 namespace gltf
 {
-    // 上层只接收 const char *，动态错误信息需要一个比调用栈更持久的载体
-    static std::string g_dynamic_error;
-    static const char *StoreDynamicError(const std::string &message)
-    {
-        g_dynamic_error = message;
-        return g_dynamic_error.c_str();
-    }
-
-    bool CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map, const char *&error)
+    bool CreateUniqueGeometryEntries(std::vector<pure::Geometry> &dstGeometry, const std::vector<GLTFPrimitive> &prims, const UniqueGeometryMapping &map, const ConvertSettings &settings, std::vector<std::string> &build_reports, std::string &error)
     {
         dstGeometry.reserve(map.uniqueRepGeomPrimIdx.size());
         for (int32_t u = 0; u < static_cast<int32_t>(map.uniqueRepGeomPrimIdx.size()); ++u)
         {
             int32_t i = map.uniqueRepGeomPrimIdx[static_cast<size_t>(u)];
             const auto &g = prims[static_cast<size_t>(i)].geometry;
-            const bool build_meshlets = GetBuildMeshlets()
+            const bool build_meshlets = settings.build_meshlets
                 && (g.primitiveType == PrimitiveType::Triangles
                  || g.primitiveType == PrimitiveType::TriangleStrip
                  || g.primitiveType == PrimitiveType::Fan);
@@ -93,7 +85,7 @@ namespace gltf
                     }
                     else if(ga.name == "NORMAL")
                     {
-                        const auto norm_fmt = GetNormalExportFormat();
+                        const auto norm_fmt = settings.normal_format;
                         if(norm_fmt == pure::NormalExportFormat::V2UN8 && ga.format == VK_FORMAT_R32G32B32_SFLOAT)
                         {
                             GeometryAttribute compressed_normal{};
@@ -160,7 +152,7 @@ namespace gltf
                     }
                     else if(ga.name == "TANGENT")
                     {
-                        if(GetExportTangent())
+                        if(settings.export_tangent)
                         {
                             pg.attributes.push_back(ga);
                         }
@@ -282,7 +274,7 @@ namespace gltf
                     const uint32_t vertex_count_u32 = static_cast<uint32_t>(vertex_count);
                     const uint32_t triangle_count_u32 = static_cast<uint32_t>(index_count / 3);
 
-                    const pure::ClusterLodParams &lod_params = GetClusterLodParams();
+                    const pure::ClusterLodParams &lod_params = settings.cluster_lod;
 
                     if (lod_params.enabled && lod_params.max_depth != pure::kLodDepthLeafOnly)
                     {
@@ -298,20 +290,20 @@ namespace gltf
 
                         if (!lod::BuildClusterDag(positions, vertex_count_u32, sizeof(glm::vec3), indices, triangle_count_u32,
                                 &pg.attributes, lod_params, md, stats, lod_error))
-                            return fail(StoreDynamicError(lod_error));
+                            return fail(lod_error.c_str());
 
-                        lod::AppendBuildReport(lod::FormatBuildReport(static_cast<uint32_t>(u), stats));
+                        build_reports.push_back(lod::FormatBuildReport(static_cast<uint32_t>(u), stats));
                         if (stats.degenerate_triangles)
                         {
                             // 退化三角形（任两角点同位置）不参与加锁与 §6.24 对拍，但它们仍被导出。
                             // 只会浪费索引、渲染不出面，属于资产问题，提示一次即可。
                             // 前缀刻意写成 [ClusterLOD.warn]，不与报告行（含 "[ClusterLOD]"）混淆。
-                            lod::AppendBuildReport("[ClusterLOD.warn] mesh#" + std::to_string(u) +
+                            build_reports.push_back("[ClusterLOD.warn] mesh#" + std::to_string(u) +
                                 " degenerate_triangles=" + std::to_string(stats.degenerate_triangles) +
                                 "（任两角点同位置：已排除在边界加锁与链对拍之外，建议在 DCC 侧清理）");
                         }
                         if (!stats.oracle.empty())
-                            lod::AppendBuildReport(stats.oracle);   // cut oracle 自检行（独立口径）
+                            build_reports.push_back(stats.oracle);   // cut oracle 自检行（独立口径）
                         pg.meshlets = std::move(md);
                     }
                     else
@@ -396,7 +388,7 @@ namespace gltf
 
                         std::string lod_error;
                         if (!lod::SynthesizeLeafOnlyDag(md, lod_error))
-                            return fail(StoreDynamicError(lod_error));
+                            return fail(lod_error.c_str());
 
                         pg.meshlets = std::move(md);
                     }
@@ -406,7 +398,7 @@ namespace gltf
                 }
             }
 
-            dstGeometry.push_back(std::move(pg));
+                dstGeometry.push_back(std::move(pg));
         }
         return true;
     }

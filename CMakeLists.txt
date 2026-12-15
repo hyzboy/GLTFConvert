@@ -148,6 +148,7 @@ set(GLTF_FILES
     gltf/GLTFSampler.h
     gltf/ToNodeTransform.h
     gltf/ToNodeTransform.cpp
+    gltf/ConvertSettings.h
 )
 SOURCE_GROUP("gltf" FILES ${GLTF_FILES})
 

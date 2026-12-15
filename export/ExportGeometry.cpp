@@ -273,7 +273,8 @@ namespace pure
             b.U32(g.reserved32);
         }
 
-        bool add_cluster_entries(MiniPackBuilder &builder, const Geometry &geometry, const GeometryHeader &header, std::string &err)
+        bool add_cluster_entries(MiniPackBuilder &builder, const Geometry &geometry, const GeometryHeader &header,
+                                 const GeometryExportOptions &options, std::string &err)
         {
             if (!geometry.meshlets.has_value() || geometry.meshlets->descriptors.empty())
             {
@@ -373,7 +374,7 @@ namespace pure
             }
 
             // ── 可选：离线 DGF 烘焙（1 Cluster = 1 个 128B 块）──
-            bool use_dgf = dgf::IsExportEnabled();
+            bool use_dgf = options.dgf_enabled;
             dgf::ClusterBakeResult dgf_bake;
             if (use_dgf)
             {
@@ -385,7 +386,7 @@ namespace pure
                 uint32_t dgf_triangle_total = 0;
                 std::string dgf_err;
                 if (!dgf::BakeClusters(*geometry.positions, src.vertices, src.triangles,
-                                       clusters, dgf::GetTargetBits(), dgf_bake, dgf_err))
+                                       clusters, options.dgf_target_bits, dgf_bake, dgf_err))
                 {
                     if (!dgf_bake.quantization_loss)
                     {
@@ -584,7 +585,7 @@ namespace pure
         }
     }
 
-    bool SaveGeometry(Geometry &geometry,const std::string &filename)
+    bool SaveGeometry(Geometry &geometry,const std::string &filename,const GeometryExportOptions &options)
     {
         // Recalculate bounding volumes from positions if available
         if(geometry.positions.has_value() && !geometry.positions->empty())
@@ -636,7 +637,7 @@ namespace pure
             std::cerr<<"Error: "<<err<<std::endl;
             return false;
         }
-        if(!add_cluster_entries(builder,geometry,header,err))
+        if(!add_cluster_entries(builder,geometry,header,options,err))
         {
             std::cerr<<"Error: "<<err<<std::endl;
             return false;

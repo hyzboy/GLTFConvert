@@ -8,28 +8,6 @@
 
 namespace dgf
 {
-    namespace
-    {
-        bool g_dgf_export_enabled = false;
-        int  g_dgf_target_bits = 12;
-    }
-
-    void SetExportOptions(bool enabled, int target_bits)
-    {
-        g_dgf_export_enabled = enabled;
-        g_dgf_target_bits = target_bits;
-    }
-
-    bool IsExportEnabled()
-    {
-        return g_dgf_export_enabled;
-    }
-
-    int GetTargetBits()
-    {
-        return g_dgf_target_bits;
-    }
-
     bool BakeClusters(const std::vector<glm::vec3> &positions,
                       const std::vector<uint32_t> &meshlet_vertices,
                       const std::vector<uint8_t> &meshlet_triangles,

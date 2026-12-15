@@ -80,9 +80,9 @@ namespace exporters
     }
 
     bool WriteModelToml(const ModelExportData &data, std::size_t sceneIndex,
-                        const std::filesystem::path &filePath)
+                        const std::filesystem::path &filePath,
+                        const ModelImportInfo &imp)
     {
-        const ModelImportInfo &imp = GetModelImportInfo();
 
         std::ofstream ofs(filePath, std::ios::binary);
         if (!ofs)

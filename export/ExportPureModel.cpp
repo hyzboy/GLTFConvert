@@ -18,15 +18,8 @@
 
 namespace exporters
 {
-    namespace
-    {
-        ModelImportInfo g_model_import_info;
-    }
-
-    void SetModelImportInfo(const ModelImportInfo &info) { g_model_import_info = info; }
-    const ModelImportInfo &GetModelImportInfo() { return g_model_import_info; }
-
-    void ExportGeometries(pure::Model *model,const std::filesystem::path &targetDir);
+    void ExportGeometries(pure::Model *model,const std::filesystem::path &targetDir,
+                          const pure::GeometryExportOptions &options);
 
     static std::string stem_noext(const std::filesystem::path &p)
     {
@@ -47,7 +40,8 @@ namespace exporters
     }
 
     // New extended version with flags
-    bool ExportPureModel(pure::Model &sm,const std::filesystem::path &outDir,bool exportImagesFlag,bool imagesOnly)
+    bool ExportPureModel(pure::Model &sm,const std::filesystem::path &outDir,bool exportImagesFlag,bool imagesOnly,
+                         const ExportOptions &exportOptions)
     {
         std::filesystem::path baseDir=outDir.empty()
             ?std::filesystem::path(sm.model_source).parent_path()
@@ -106,7 +100,7 @@ namespace exporters
         // 阶段四：废弃 .material JSON 逐材质落盘，改为原生 recipe.toml + material_data.toml。
         // .model MaterialTable(tag 9) 仍写 .material 文件名字符串 —— 引擎靠它承载材质名。
         if(!ExportNativeMaterials(sm,targetDir)) return false;
-        ExportGeometries(&sm,targetDir);
+        ExportGeometries(&sm,targetDir,exportOptions.geometry);
         if(!ExportMeshes(sm,targetDir)) return false;
 
         if(exportImagesFlag)
@@ -132,7 +126,7 @@ namespace exporters
                 auto data=BuildModelExportData(sm,si,baseName);
 
                 auto tomlPath=targetDir/MakeModelTomlFileName(baseName,sceneName);
-                if(!WriteModelToml(data,si,tomlPath)) return false;
+                if(!WriteModelToml(data,si,tomlPath,exportOptions.import_info)) return false;
             }
         }
 
@@ -142,6 +136,7 @@ namespace exporters
     // Backward compatible wrapper (default: export images, not images-only)
     bool ExportPureModel(pure::Model &sm,const std::filesystem::path &outDir)
     {
-        return ExportPureModel(sm,outDir,true,false);
+        const ExportOptions defaultOptions;
+        return ExportPureModel(sm,outDir,true,false,defaultOptions);
     }
 }

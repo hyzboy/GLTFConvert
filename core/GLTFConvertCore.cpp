@@ -10,20 +10,23 @@
 
 #include "gltf/import/GLTFImporter.h"
 #include "gltf/GLTFModel.h"
+#include "gltf/ConvertSettings.h"
 #include "lod/ClusterLodBuild.h"
-#include "dgf/DgfClusterCodec.h"
 #include "pure/Model.h"
 #include "TexConv.h"
 #include "export/ModelExportData.h"
 
 namespace gltf
 {
-    bool ConvertFromGLTF(const GLTFModel &src, pure::Model &dst, const char *&error);
+    struct ConvertSettings;
+    bool ConvertFromGLTF(const GLTFModel &src, pure::Model &dst, const ConvertSettings &settings,
+                         std::vector<std::string> &build_reports, std::string &error);
 }
 
 namespace exporters
 {
-    bool ExportPureModel(pure::Model &sm, const std::filesystem::path &outDir, bool exportImagesFlag, bool imagesOnly);
+    bool ExportPureModel(pure::Model &sm, const std::filesystem::path &outDir, bool exportImagesFlag, bool imagesOnly,
+                         const ExportOptions &exportOptions);
 }
 
 static void EmitLog(const GLTFConvertOptions *opt, GLTFLogLevel level, const std::string &msg)
@@ -248,11 +251,6 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         exportImages = true;
     }
 
-    gltf::SetNormalExportFormat(static_cast<pure::NormalExportFormat>(options->normal_format));
-    gltf::SetExportTangent(options->export_tangent);
-    gltf::SetBuildMeshlets(options->build_meshlets);
-    dgf::SetExportOptions(options->dgf_enabled, options->dgf_target_bits);
-
     pure::ClusterLodParams lodParams;
     lodParams.enabled = options->cluster_lod;
     lodParams.max_depth = options->lod_max_depth;
@@ -265,7 +263,12 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     lodParams.boundary_check_strict = options->lod_boundary_check_strict;
     lodParams.boundary_lock_triangles = options->lod_boundary_lock_triangles;
     lodParams.dgf_mode = options->dgf_enabled;
-    gltf::SetClusterLodParams(lodParams);
+
+    gltf::ConvertSettings convertSettings;
+    convertSettings.normal_format = static_cast<pure::NormalExportFormat>(options->normal_format);
+    convertSettings.export_tangent = options->export_tangent;
+    convertSettings.build_meshlets = options->build_meshlets;
+    convertSettings.cluster_lod = lodParams;
 
     EmitProgress(options, 0.15f, "Parsing glTF");
     EmitLog(options, GLTF_LOG_INFO, "Loading model: " + inputPath.string());
@@ -286,12 +289,12 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         return false;
     }
 
-    lod::ClearBuildReports();
     EmitProgress(options, 0.45f, "Converting geometry");
     EmitLog(options, GLTF_LOG_INFO, "Converting glTF model to engine format...");
     pure::Model sm;
-    const char *conversion_error = nullptr;
-    if (!gltf::ConvertFromGLTF(model, sm, conversion_error))
+    std::vector<std::string> build_reports;
+    std::string conversion_error;
+    if (!gltf::ConvertFromGLTF(model, sm, convertSettings, build_reports, conversion_error))
     {
         EmitLog(options, GLTF_LOG_ERROR, conversion_error);
         SetError(err_buf, err_buf_len, conversion_error);
@@ -299,11 +302,12 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     }
 
     // Cluster DAG 构建摘要（未启用 Meshlet LOD 时列表为空）
-    for (const std::string &report : lod::GetBuildReports())
+    for (const std::string &report : build_reports)
         EmitLog(options, GLTF_LOG_INFO, report);
 
+    exporters::ExportOptions export_options;
     {
-        exporters::ModelImportInfo import_info;
+        exporters::ModelImportInfo &import_info = export_options.import_info;
         import_info.source = options->input_path;
         std::replace(import_info.source.begin(), import_info.source.end(), '\\', '/');
         std::error_code abs_ec;
@@ -333,12 +337,13 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
         import_info.lod_boundary_lock_triangles = options->lod_boundary_lock_triangles;
         import_info.dgf_enabled = options->dgf_enabled;
         import_info.dgf_target_bits = options->dgf_target_bits;
-        exporters::SetModelImportInfo(import_info);
     }
+    export_options.geometry.dgf_enabled = options->dgf_enabled;
+    export_options.geometry.dgf_target_bits = options->dgf_target_bits;
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");
-    if (!exporters::ExportPureModel(sm, outDir, exportImages, imagesOnly))
+    if (!exporters::ExportPureModel(sm, outDir, exportImages, imagesOnly, export_options))
     {
         std::string err = "Failed to export pure model to destination directory";
         EmitLog(options, GLTF_LOG_ERROR, err);

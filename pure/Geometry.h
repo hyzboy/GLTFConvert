@@ -33,5 +33,12 @@ namespace pure
         std::optional<int32_t>                  material;                                           // index into Model::materials
     };
 
-    bool SaveGeometry(Geometry &geometry,const std::string &filename);
+    struct GeometryExportOptions
+    {
+        bool dgf_enabled = false;
+        int dgf_target_bits = 12;
+    };
+
+    bool SaveGeometry(Geometry &geometry,const std::string &filename,
+                      const GeometryExportOptions &options = GeometryExportOptions{});
 } // namespace pure

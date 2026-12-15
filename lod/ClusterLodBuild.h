@@ -61,10 +61,7 @@ namespace lod
     bool SynthesizeLeafOnlyDag(pure::MeshletData& md, std::string& error);
 
     // ── 构建报告（contract 第 7 节）────────────────────────────────
-    // 每个网格生成一行摘要并累加到进程内报告表；转换流程结束时由 core 打印并清空。
+    // 每个网格生成一行摘要，由调用方收集；转换流程结束时由 core 打印。
     // 转换器内部的 gltf/ 层没有日志通道（只返回 error 字符串），故用报告中转。
     std::string FormatBuildReport(uint32_t mesh_index, const ClusterLodStats& stats);
-    void AppendBuildReport(const std::string& line);
-    const std::vector<std::string>& GetBuildReports();
-    void ClearBuildReports();
 } // namespace lod

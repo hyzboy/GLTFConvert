@@ -10,7 +10,8 @@
 namespace exporters
 {
     // 仅导出几何数据；不再传递整个 Model，改为传递需要的最小集合
-    void ExportGeometries(pure::Model *model,const std::filesystem::path &targetDir)
+    void ExportGeometries(pure::Model *model,const std::filesystem::path &targetDir,
+                          const pure::GeometryExportOptions &options)
     {
         const std::string baseName = model->GetBaseName();
 
@@ -21,7 +22,7 @@ namespace exporters
             std::filesystem::path binName = MakeGeometryFileName(baseName, static_cast<int32_t>(u), static_cast<int32_t>(model->geometry.size()));
             std::filesystem::path binPath = targetDir / binName;
 
-            if(!pure::SaveGeometry(g, binPath.string()))
+            if(!pure::SaveGeometry(g, binPath.string(), options))
                 std::cerr << "[Export] Failed to write geometry binary: " << binPath << "\n";
         }
     }

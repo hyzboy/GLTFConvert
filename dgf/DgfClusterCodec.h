@@ -10,11 +10,6 @@
 
 namespace dgf
 {
-    // 阶段配置（由 GLTFConvertCore 在转换前设置，ExportGeometry 读取）。
-    void SetExportOptions(bool enabled, int target_bits);
-    bool IsExportEnabled();
-    int GetTargetBits();
-
     struct ClusterBakeResult
     {
         std::vector<uint8_t>  dgf_blocks;        // cluster_count * 128B（叶子前置后的最终 cluster 顺序）
