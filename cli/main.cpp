@@ -25,6 +25,7 @@ static void PrintUsage()
               << "  --with-morph                Export morph targets as separate .geometry chunks\n"
               << "  --with-skeleton             Export standalone .skeleton file\n"
               << "  --with-anim                 Export standalone .anim animation clips\n"
+              << "  --pack-orm                  Auto-pack separate occlusion + metallicRoughness into ORM\n"
               << "  --collision=MODE            Export standalone .collision: none|trimesh|convex|vhacd (default none)\n"
               << "  --shadow-proxy              Export position-only simplified .shadow.geometry\n"
               << "  --discrete-lod[=N]          Export traditional discrete LODs .lodN.geometry (default 3)\n"
@@ -153,6 +154,7 @@ int main(int argc, char *argv[])
         if (a == "--with-morph") { options.with_morph = true; continue; }
         if (a == "--with-skeleton") { options.with_skeleton = true; continue; }
         if (a == "--with-anim") { options.with_anim = true; continue; }
+        if (a == "--pack-orm") { options.pack_orm = true; continue; }
         if (a.rfind("--collision=", 0) == 0)
         {
             const std::string m = a.substr(12);

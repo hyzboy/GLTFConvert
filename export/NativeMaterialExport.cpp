@@ -130,7 +130,7 @@ namespace exporters
         return model.GetBaseName() + ".material_data.toml";
     }
 
-    bool ExportNativeMaterials(const pure::Model &model, const std::filesystem::path &targetDir)
+    bool ExportNativeMaterials(const pure::Model &model, const std::filesystem::path &targetDir, bool pack_orm)
     {
         if (model.materials.empty()) return true;
 
@@ -205,20 +205,29 @@ namespace exporters
             // orm：引擎按 R=AO G=rough B=metal 解包，与 glTF 独立 occlusion 贴图不兼容。
             if (mat->pbr.metallicRoughnessTexture.index)
             {
-                const std::string asset = refAsset(mat->pbr.metallicRoughnessTexture);
-                if (!asset.empty())
+                const bool differentOcclusion = mat->occlusionTexture && mat->occlusionTexture->index &&
+                    *mat->occlusionTexture->index != *mat->pbr.metallicRoughnessTexture.index;
+                if (differentOcclusion && pack_orm)
                 {
-                    if (mat->occlusionTexture && mat->occlusionTexture->index &&
-                        *mat->occlusionTexture->index != *mat->pbr.metallicRoughnessTexture.index)
-                    {
-                        ofs << "\n# WARNING: source occlusion and metallicRoughness are different images.\n"
-                               "#          This orm slot is wired to metallicRoughness only (R channel has\n"
-                               "#          no AO). Composite a real ORM offline (DamagedHelmet scheme) and\n"
-                               "#          point this slot at the new Tex2D.\n";
-                        std::cerr << "[Recipe] Material " << i
-                                  << ": occlusion image differs from metallicRoughness; ORM needs offline repack.\n";
-                    }
+                    const std::string asset = baseName + ".ORM." + std::to_string(i) + ".Tex2D";
                     WriteTextureSlot(ofs, "orm", asset);
+                }
+                else
+                {
+                    const std::string asset = refAsset(mat->pbr.metallicRoughnessTexture);
+                    if (!asset.empty())
+                    {
+                        if (differentOcclusion)
+                        {
+                            ofs << "\n# WARNING: source occlusion and metallicRoughness are different images.\n"
+                                   "#          This orm slot is wired to metallicRoughness only (R channel has\n"
+                                   "#          no AO). Composite a real ORM offline (DamagedHelmet scheme) and\n"
+                                   "#          point this slot at the new Tex2D.\n";
+                            std::cerr << "[Recipe] Material " << i
+                                      << ": occlusion image differs from metallicRoughness; ORM needs offline repack.\n";
+                        }
+                        WriteTextureSlot(ofs, "orm", asset);
+                    }
                 }
             }
 

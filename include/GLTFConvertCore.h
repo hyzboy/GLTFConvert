@@ -53,6 +53,7 @@ typedef struct GLTFConvertOptions
     bool with_morph;                 // 导出 Morph Target 为 .geometry 独立块 (默认 false)
     bool with_skeleton;              // 导出独立 .skeleton 文件 (默认 false)
     bool with_anim;                  // 导出独立 .anim 动画文件 (默认 false)
+    bool pack_orm;                   // 自动合并分离的 occlusion 与 metallicRoughness 为 ORM (默认 false)
 
     GLTFNormalFormat normal_format;  // 法线导出格式 (默认 GLTF_NORMAL_V2UN8)
     bool export_tangent;             // 是否导出切线 (默认 false)

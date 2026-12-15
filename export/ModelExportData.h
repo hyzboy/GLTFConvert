@@ -98,6 +98,7 @@ namespace exporters
         int collision_mode = 0;
         bool with_skeleton = false;
         bool with_anim = false;
+        bool pack_orm = false;
     };
 
     ModelExportData BuildModelExportData(const pure::Model &model,

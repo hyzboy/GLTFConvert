@@ -317,6 +317,10 @@ if(ULRE_GLTF_CONFIG_FILE)
     )
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../TexConv/external/stb/stb_image.h")
+    target_include_directories(GLTFConvertCore PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../TexConv/external/stb")
+endif()
+
 target_include_directories(GLTFConvertCore PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}"

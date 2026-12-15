@@ -143,7 +143,7 @@ namespace exporters
             if(exportImagesFlag)
             {
                 std::cout << "[Export] Images-only mode: exporting images...\n";
-                ExportImages(sm,targetDir,&usedImages);
+                ExportImages(sm,targetDir,&usedImages,exportOptions.pack_orm);
             }
             else
             {
@@ -154,7 +154,7 @@ namespace exporters
 
         // 阶段四：废弃 .material JSON 逐材质落盘，改为原生 recipe.toml + material_data.toml。
         // .model MaterialTable(tag 9) 仍写 .material 文件名字符串 —— 引擎靠它承载材质名。
-        if(!ExportNativeMaterials(sm,targetDir)) return false;
+        if(!ExportNativeMaterials(sm,targetDir,exportOptions.pack_orm)) return false;
         ExportGeometries(&sm,targetDir,exportOptions.geometry);
         {
             ProxyExportOptions proxyOptions;
@@ -172,7 +172,7 @@ namespace exporters
 
         if(exportImagesFlag)
         {
-            ExportImages(sm,targetDir,&usedImages);
+            ExportImages(sm,targetDir,&usedImages,exportOptions.pack_orm);
         }
         else
         {

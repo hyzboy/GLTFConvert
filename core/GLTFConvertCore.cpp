@@ -81,6 +81,7 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->with_morph       = false;
     options->with_skeleton    = false;
     options->with_anim        = false;
+    options->pack_orm         = false;
     options->normal_format    = GLTF_NORMAL_V2UN8;
     options->export_tangent   = false;
     options->build_meshlets   = true;
@@ -360,6 +361,7 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     export_options.collision_mode = options->collision_mode;
     export_options.with_skeleton = options->with_skeleton;
     export_options.with_anim = options->with_anim;
+    export_options.pack_orm = options->pack_orm;
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");

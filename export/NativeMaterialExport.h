@@ -29,7 +29,7 @@ namespace exporters
     //   2. <base>.material_data.toml        —— 单文件 PBRSurface 数据块，行序 = glTF 材质下标。
     // .model 的 MaterialTable 继续以 .material 文件名字符串承载材质名（引擎名匹配来源），
     // 但对应的 JSON 文件不再落盘。
-    bool ExportNativeMaterials(const pure::Model &model, const std::filesystem::path &targetDir);
+    bool ExportNativeMaterials(const pure::Model &model, const std::filesystem::path &targetDir, bool pack_orm = false);
 
     // Deterministic identity helpers shared by the recipe writer and .model pack writer.
     std::string MakeNativeRecipeName(const pure::Model &model, std::size_t materialIndex);
