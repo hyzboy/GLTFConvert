@@ -2,7 +2,7 @@
 
 ## 概述
 
-**GLTFConvert** 是 ULRE 引擎工具链中的 3D 资产转换器，负责将标准 `.gltf` / `.glb` 模型文件转换为引擎专用的 **Pure Model** 格式，并输出到 `.StaticMesh` 目录中。该工具以命令行方式运行，基于 C++20 标准构建，目标平台为 Windows/MSVC，同时支持 GCC/Clang。
+**GLTFConvert** 是 ULRE 引擎工具链中的 3D 资产转换器，负责将标准 `.gltf` / `.glb` 模型文件转换为引擎专用的 **Pure Model** 格式，并输出到 `.StaticMesh` 目录中。核心逻辑位于 C ABI 动态库 `GLTFConvertCore`，由命令行程序 `GLTFConvert` 与 Qt6 GUI（`GLTFConvertQt`，可选）共用。基于 C++20 标准构建，目标平台为 Windows/MSVC，同时支持 GCC/Clang。
 
 ---
 
@@ -15,25 +15,33 @@
 | CMake 最低版本 | 3.16 |
 | C++ 标准 | C++20 |
 | 构建模式 | MSVC AVX2 + OpenMP(llvm)，支持 Release `/O2 /Oi /Ot` |
-| 静态 CRT | 默认开启（`USE_STATIC_CRT=ON`），MSVC `/MT` |
+| CRT | 默认动态 CRT（`USE_STATIC_CRT=OFF`，MSVC `/MD`）；MSVC 下显式 `USE_STATIC_CRT=ON` 会直接 `FATAL_ERROR`，避免与 vcpkg 动态 CRT 的 fastgltf 产生堆不匹配崩溃 |
 
 ### 构建目标
 
 ```
 GLTFConvert/
-├── PureModel        (STATIC lib)   — 数据模型层 + 导出管线
-└── GLTFConvert      (EXECUTABLE)   — GLTF 导入 + 转换 + 导出主程序
+├── GLTFConvertCore (SHARED DLL) — Pure Model 数据模型 + 导入/转换/LOD/DGF/导出管线
+│   └── PureModel (ALIAS)        — GLTFConvertCore 的别名目标
+├── GLTFConvert     (CLI)        — 命令行入口（cli/main.cpp）
+├── GLTFConvertQt   (GUI, 可选)  — Qt6 Widgets 外壳（gui/，需 Qt6 >= 6.5）
+├── GLTFConvertClusterLodTest    — Cluster DAG 手工用例单元测试（EXCLUDE_FROM_ALL）
+├── GLTFConvertMeshletCheck      — check/verify_meshlets.py 校验目标
+└── GLTFConvertTransformCheck    — check/verify_transform_chain.py 变换链校验目标
 ```
 
 ### 第三方依赖
 
 | 依赖 | 用途 |
 |---|---|
-| `glm` | 向量/矩阵/四元数数学 |
-| `fastgltf` | GLTF/GLB 文件解析 |
-| `nlohmann_json` | JSON 序列化/反序列化 |
+| `glm` | 向量/矩阵/四元数数学（Vulkan SDK 内提供） |
+| `fastgltf` | GLTF/GLB 文件解析（vcpkg） |
+| `nlohmann_json` | JSON 序列化/反序列化（vcpkg） |
 | `Vulkan SDK` | VkFormat 枚举（顶点属性格式） |
-| `minipack_writer` | 二进制打包格式写入器（自研） |
+| `MiniPack`（`minipack_writer`） | 二进制打包格式写入器（同仓 `src/Tools/MiniPack`） |
+| `meshoptimizer` | Meshlet 构建、简化与 Cluster LOD（子模块） |
+| `DGF-SDK`（`3rdpty/DGF-SDK`） | AMD DGF 块离线烘焙（DGFLib + DGFBaker） |
+| `Qt6`（可选） | GUI 外壳（vcpkg `qtbase`） |
 | `TexConv`（可选） | DirectX 纹理格式转换工具，运行期检测 |
 
 ---
@@ -42,15 +50,24 @@ GLTFConvert/
 
 ```
 GLTFConvert/
+├── include/             — C ABI 公共头（GLTFConvertCore.h）
+├── core/                — GLTFConvert_Process 实现与参数校验
+├── cli/                 — 命令行入口（main.cpp）
+├── gui/                 — Qt6 GUI 外壳（GLTFConvertQt）
 ├── gltf/                — GLTF 数据结构 + 入口
+│   ├── ConvertSettings.h — 每次转换显式传递的设置（无全局可变状态）
 │   ├── import/          — GLTF → GLTFModel 导入层
 │   └── convert/         — GLTFModel → pure::Model 转换层
-├── pure/                — 引擎 Pure Model 数据结构
+├── pure/                — 引擎 Pure Model 数据结构与文件 ABI
+├── lod/                 — Meshlet Cluster LOD DAG 构建/校验/oracle
+├── dgf/                 — AMD DGF 128B 块离线烘焙编解码
 ├── export/              — pure::Model → 文件导出管线
 ├── math/                — 边界体积、变换工具
 ├── common/              — 顶点属性、格式、索引类型等公共定义
+├── check/               — 校验脚本与 Cluster DAG 单测
+├── meshoptimizer/       — 第三方子模块
 ├── TexConv.h/.cpp       — TexConv 外部工具封装
-└── main_gltf.cpp        — 程序入口
+└── CMakeLists.txt       — 构建配置
 ```
 
 ---
@@ -58,7 +75,7 @@ GLTFConvert/
 ## 命令行用法
 
 ```
-GLTFConvert [--no-images | --images-only] [--allow-u8-indices] <input.gltf|.glb> [output_dir]
+GLTFConvert [options] <input.gltf|.glb> [output_dir]
 ```
 
 | 参数 | 说明 |
@@ -67,7 +84,8 @@ GLTFConvert [--no-images | --images-only] [--allow-u8-indices] <input.gltf|.glb>
 | `[output_dir]` | 输出目录（可选，默认与输入文件同目录） |
 | `--no-images` | 跳过图像导出 |
 | `--images-only` | 仅导出图像，跳过几何/材质/场景 |
-| `--allow-u8-indices` | 允许 uint8 索引缓冲区（默认禁用，推荐 U16/U32） |
+| `--normal-v2un8` / `--normal-v2hf` / `--normal-v3f`（或 `--normal-format=...`） | 法线导出格式（默认 `v2un8` 八面体压缩） |
+| `--with-tangent` | 计算并导出顶点切线（默认不导出） |
 | `--meshlet` / `--no-meshlet` | 生成 / 不生成 Meshlet（Cluster LOD 的前置条件） |
 | `--cluster-lod` / `--no-cluster-lod` | 构建分层 Cluster LOD DAG（默认关闭；关闭时 `.geometry` 输出与不启用 LOD 逐字节等价） |
 | `--dgf` / `--no-dgf` | 开启 / 关闭 AMD DGF 离线烘焙（默认关闭）。开启时 1 Cluster = 1 个 128B DGF 块，Geometry v5 `cluster_header.flags` bit0=1；离线聚簇默认收紧到 16V/16T。烘焙若会使有效三角形退化或翻转，该几何自动回退为 Standard 并输出警告 |
@@ -79,7 +97,12 @@ GLTFConvert [--no-images | --images-only] [--allow-u8-indices] <input.gltf|.glb>
 | `--lod-target-triangles=N` | 最粗表示的目标三角形数，`0` = 不设置 |
 | `--lod-min-triangles=N` | 每个 cluster 的最小三角形数，`0` = 构建器默认 |
 | `--lod-strict-target` | 最粗表示超出目标三角形数时判失败 |
+| `--lod-boundary-check=error\|warn` | 边界链对拍失败时中止（默认 `error`）或仅告警继续 |
+| `--lod-boundary-lock=edges\|triangles` | 边界锁强度：仅锁端点（默认）或连三角形第三角点一起锁 |
+| `--config=<file.ini>` | 指定 `GLTFConvert.ini` 配置文件路径 |
+| `-h` / `--help` | 显示用法 |
 
+索引统一为 `uint32`（glTF 的 U8/U16 索引在导入时展开为 U32），不再提供索引位宽开关。
 参数语义、文件/GPU ABI、校验规则与实测数据见 `doc/meshlet-lod-build-contract.md`。
 
 ---
@@ -111,7 +134,7 @@ struct GLTFGeometry {
     vector<GLTFGeometryAttribute> attributes;    // 顶点属性（含 accessorIndex）
     optional<vector<byte>>  indices;             // 原始索引数据
     optional<size_t>        indexCount;
-    IndexType               indexType;           // U8/U16/U32
+    IndexType               indexType;           // 导入时统一为 U32（U8/U16 展开）
     optional<size_t>        indicesAccessorIndex;
 };
 ```
@@ -134,7 +157,7 @@ struct GLTFGeometry {
 
 ### Pure Model 层（导出中间表示）
 
-`pure::Model` 是最终导出前的引擎本地表示，由 `PureModel` 静态库定义。
+`pure::Model` 是最终导出前的引擎本地表示，由 `GLTFConvertCore` 动态库（别名目标 `PureModel`）定义。
 
 ```
 pure::Model
@@ -418,3 +441,4 @@ file = "hero.geometry"
   按 `PBRMaterial` 字段映射（`toJson()` 用于 `.mesh` JSON 输出）
 - `.geometry` 与 `.mesh` 的 MiniPack 数据仍由 GLTFConvert 导出；`.model` 只由 AssetBakeTool 生成
 - `ImageUsage` 枚举和 `BuildImageUsage()` 可扩展支持新 KHR 纹理扩展的用途分类
+- **STL 使用说明**：本工具是独立发布的离线工具子模块，依赖 fastgltf/glm/nlohmann_json/meshoptimizer 等基于 C++ 标准库的第三方库，因此整体使用 STL/CRT，与 `TexConv` 同属 HGL 约束的显式豁免范围；不引入 `<hgl/...>`，也不承载引擎运行时逻辑。

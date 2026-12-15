@@ -108,21 +108,21 @@ ctest --test-dir build/src/Tools/GLTFConvert -C Debug -R GLTFConvertTransformCha
 - **节点变换只有 TRS**：`nodes[i].trs` = `trsTable` 下标（缺省 = 单位变换）；**没有** `matrixTable`/`localM`/`worldM`
   （T5 起产物不存矩阵）。节点 local = 该 TRS 展开，world 由父链组合：`world = 父world × local`。
 - `trsTable[i].r`：**`[w, x, y, z]`** —— 与 glTF 文件里的 `[x, y, z, w]` **相反**，读的时候必须换序。
-- 产物路径：`<outdir>/<模型名>/<模型名>.StaticMesh/<场景名>.Scene.json`
-  （**场景名**决定 json/scene 文件名，与输入文件名不一定相同）。
+- 产物路径：`<outdir>/<模型名>.StaticMesh/<base>.model.toml`（多场景时为 `<base>.sceneN.model.toml`），
+  节点/TRS/包围体/几何表均在其中；几何顶点与包围体同时写入 `<base>[.<index>].geometry`。
 - 顶点数据被旋转后，`boundsTable` 是**世界空间** AABB（`worldM · (R·v)`），不是节点局部。
 
 ## 已知的"正常差异"（不要当回归）
 
 - `trsTable`/AABB 允许 float32 末位差（实测 ≤1e-6；大尺度资产按量级放大）。
-- `*.Scene.json` 的**字节数与文本**可能变化（浮点十进制表示长度不同），键集合与元素数应一致。
+- `*.model.toml` 的**字节数与文本**可能变化（浮点十进制表示长度不同），键集合与元素数应一致。
 - **OBB 轴向量**在旋转对称形状（cone/cylinder）上可以大幅不同：垂直于对称轴的平面内存在
   规范自由度（对称轴分量逐位相同、`obbHalf` 只有末位差即可确认）。
 - **转换器输出不是逐次确定的**：同一二进制度连跑两次同一模型，20 个产物文件里**7 个不同**。
   稳定的是 `trsTable`/`nodes`/`rootNodes`/AABB/`sphere`/`obbHalf` 与顶点数据；
   不稳定的是 `boundsTable` 的 **OBB 轴**（Δ 最大 2.0）与 `obbCenter`（~1e-6，`math/OBB.cpp`
   的并行穷举朝向搜索在平面/对称形状上大量 tie，赢家由线程写入顺序决定），并连带
-  `*.geometry`（内嵌 BoundingVolumes）与 `*.model` 的字节。
+  `*.geometry`（内嵌 BoundingVolumes）与 `*.model.toml` 的字节。
   ⇒ **回归比对只能按字段做**，且只对变换/结构表要求 0 差；不要用字节比对当判据。
 - **无变换键的节点仍会占一行 `trsTable`**（实测 120/120）：其 TRS 是"单位变换 + 1 ULP"
   （`max|t|=0`、`max|q−1|=0`、`max|s−1|=1.19e-07`= 2⁻²³），因为导入边界的共轭 `R·M·R⁻¹` +
