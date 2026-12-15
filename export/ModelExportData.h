@@ -92,6 +92,9 @@ namespace exporters
         ModelImportInfo import_info;
         pure::GeometryExportOptions geometry;
         bool write_stats_json = false;
+        bool shadow_proxy = false;
+        bool discrete_lod = false;
+        int discrete_lod_levels = 3;
     };
 
     ModelExportData BuildModelExportData(const pure::Model &model,

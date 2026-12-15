@@ -21,6 +21,8 @@ static void PrintUsage()
               << "  --normal-v2hf               Export normals as 2-component half-float\n"
               << "  --normal-v3f                Export normals as 3-component float3\n"
               << "  --with-tangent              Compute and export vertex tangents\n"
+              << "  --shadow-proxy              Export position-only simplified .shadow.geometry\n"
+              << "  --discrete-lod[=N]          Export traditional discrete LODs .lodN.geometry (default 3)\n"
               << "  --meshlet (default)         Generate Meshlets for GPU-driven rendering\n"
               << "  --no-meshlet                Disable generating Meshlets\n"
               << "  --cluster-lod               Build hierarchical Cluster LOD DAG (requires --meshlet)\n"
@@ -141,6 +143,21 @@ int main(int argc, char *argv[])
         if (a == "--normal-v2hf" || a == "--normal-format=v2hf") { options.normal_format = GLTF_NORMAL_V2HF; continue; }
         if (a == "--normal-v3f" || a == "--normal-format=v3f") { options.normal_format = GLTF_NORMAL_V3F; continue; }
         if (a == "--with-tangent") { options.export_tangent = true; continue; }
+        if (a == "--shadow-proxy") { options.shadow_proxy = true; continue; }
+        if (a == "--discrete-lod") { options.discrete_lod = true; continue; }
+        if (a.rfind("--discrete-lod=", 0) == 0)
+        {
+            std::istringstream is(a.substr(15));
+            int levels = 0;
+            if (!(is >> levels) || !is.eof() || levels < 1 || levels > 8)
+            {
+                std::cerr << "[Error] Invalid value for option: " << a << " (expected 1..8)\n";
+                return 1;
+            }
+            options.discrete_lod = true;
+            options.discrete_lod_levels = levels;
+            continue;
+        }
         if (a == "--meshlet" || a == "--enable-meshlet") { options.build_meshlets = true; continue; }
         if (a == "--no-meshlet" || a == "--disable-meshlet") { options.build_meshlets = false; continue; }
         if (a == "--cluster-lod" || a == "--enable-cluster-lod") { options.cluster_lod = true; continue; }

@@ -15,6 +15,7 @@
 #include "MeshExporter.h" // added
 #include "ExportFileNames.h"
 #include "ModelExportToml.h"
+#include "ExportProxies.h"
 #include <nlohmann/json.hpp>
 #include <glm/glm.hpp>
 
@@ -153,6 +154,13 @@ namespace exporters
         // .model MaterialTable(tag 9) 仍写 .material 文件名字符串 —— 引擎靠它承载材质名。
         if(!ExportNativeMaterials(sm,targetDir)) return false;
         ExportGeometries(&sm,targetDir,exportOptions.geometry);
+        {
+            ProxyExportOptions proxyOptions;
+            proxyOptions.shadow_proxy = exportOptions.shadow_proxy;
+            proxyOptions.discrete_lod = exportOptions.discrete_lod;
+            proxyOptions.discrete_lod_levels = exportOptions.discrete_lod_levels;
+            ExportProxies(sm, targetDir, proxyOptions);
+        }
         if(!ExportMeshes(sm,targetDir)) return false;
         if(exportOptions.write_stats_json)
             WriteStatsJson(sm,targetDir,baseName);

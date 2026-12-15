@@ -45,6 +45,9 @@ typedef struct GLTFConvertOptions
     bool export_images;              // 是否导出并转换纹理 (默认 true)
     bool images_only;                // 是否仅导出纹理 (默认 false)
     bool stats_json;                 // 是否输出 <base>.stats.json 统计报告 (默认 false)
+    bool shadow_proxy;               // 是否导出位置-only 阴影代理 .shadow.geometry (默认 false)
+    bool discrete_lod;               // 是否导出传统离散 LOD .lodN.geometry (默认 false)
+    int  discrete_lod_levels;        // 离散 LOD 级数 (默认 3)
 
     GLTFNormalFormat normal_format;  // 法线导出格式 (默认 GLTF_NORMAL_V2UN8)
     bool export_tangent;             // 是否导出切线 (默认 false)

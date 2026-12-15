@@ -237,6 +237,8 @@ set(EXPORT_FILES
     export/BoundingVolumesJson.cpp
     export/ExportGeometry.cpp
     export/ExportGeometries.cpp
+    export/ExportProxies.cpp
+    export/ExportProxies.h
     export/ExportPureModel.cpp
     export/ExportImages.cpp
     export/ExportImages.h
