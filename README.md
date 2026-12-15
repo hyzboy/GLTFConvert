@@ -309,8 +309,9 @@ asset = "FlightHelmet.image.2.BaseColor.Tex2D"
 auto_mipmaps = true
 ```
 
-材质名匹配依赖 `.model` MaterialTable 中保留的 `<base>.<idx>.<matName>.material`
-文件名字符串（文件本身不再落盘，仅承载名字）；无名材质无法按名匹配，只能走单配方目录回退。
+`.model` 的 `MaterialTable` 直接保存每材质的确切 recipe 路径（及可选 material_data 路径与行号），
+装配端不再按名称匹配。无名/重名材质使用稳定下标生成身份；已存在的 recipe / material_data / 贴图
+默认保留不覆盖，显式引用原文件。
 
 **2. `<baseName>.material_data.toml`** —— PBRSurface 因子块，`[[rows]]` 顺序 = glTF
 `materials[]` 下标（非 PBR 行写默认值占位）：
@@ -371,114 +372,79 @@ normal_scale = 1.0
 }
 ```
 
-### `.model` 二进制格式（MDL2，I/O 最小化重设计）
+### `.model` 二进制格式（MDL3，显式引用且无旧格式兼容）
 
-当前格式可用，但运行时仍需要根据文件名再读取多个 `.geometry` 文件，磁盘 I/O 次数偏多。  
-建议新增 **ScenePackV2**（保留 V1 兼容读取），目标是：
-
-- `MiniPackReader` 路径：**最多两次读取**（一次 Header，一次连续 Payload）
-- `MiniPackMemory` 路径：**一次 mmap** 后全部基于指针解包
-- CPU 侧尽量不做二次打包，不创建临时 `vector<byte>`
-- 让几何/索引数据在文件内连续布局，便于直接上传显存
-
-#### MDL2 逻辑布局（模型描述合集）
-
-`.model` 是模型描述合集（Prefab Descriptor），**不内嵌渲染几何**：
+`.model` 是模型描述合集（Prefab Descriptor），只描述场景装配和资产身份：
+- 渲染几何唯一源是同目录独立 `*.geometry`；`PrimitiveTable` 只有 `geometry_index`，
+  `GeometryTable` 是几何相对路径唯一归属。
+- 材质不使用名称回退：`MaterialTable` 显式保存 recipe 相对路径、可选 material_data
+  相对路径与行号；展示名只来自 NameTable，不参与查找。
+- 项目从 0 到 1 使用 **MDL3**，不提供 MDL2、SCN2 或内嵌几何旧格式的兼容读取路径。
+  旧 `.model` 必须使用当前 GLTFConvert 重新导出。
 
 ```text
-MDL2 ModelPack
-├── ModelPackHeader   (固定大小，magic = 'MDL2')
+MDL3 ModelPack
+├── ModelPackHeader   (magic='MDL3' 0x334C444D, version_major=3, version_minor=0, flags=1)
 └── ModelPayload
     ├── TableDirectory        (type / offset / size / stride)
-    ├── 核心装配表            (Name/Node/TRS/Bounds/Primitive/Material/Geometry/StringPool)
+    ├── 核心装配表            (Name/Node/NodePrim/NodeChild/Root/TRS/Bounds/Primitive/Material/Geometry/StringPool)
     └── 可选描述扩展表        (ModelBoundsSummary/碰撞/阴影代理/灯光/挂点/骨骼/动画...)
 ```
 
-几何的唯一数据源是同目录的独立 `*.geometry` 文件；`PrimitiveTable.geometry_index`
-指向 `GeometryTable`，后者用 `StringPool` 保存外部 `.geometry` 文件名。
-因此重烘或替换 `.geometry` 不再产生第二份内嵌副本，也不会出现 `.model` 与
-`.geometry` 不同步的问题。
+#### 核心记录（均固定宽度，schema 以 `inc/hgl/scene/mesh/ModelPackFormat.h` / `ModelPackView.h` 为准）
 
-#### MDL2 Header（示意）
+- `PackedPrimitive`（16B）：`original_index / geometry_index / material_index(-1=无材质) / reserved`
+- `PackedGeometry`（16B）：`original_index / file_offset / file_length / reserved`
+- `PackedMaterial`（32B）：`original_index / name_index(-1=无名) / recipe_offset / recipe_length /
+  data_offset / data_length / data_row / flags`
+- `PackedNode`（32B）：节点展示名、TRS/bounds 索引、图元区间、子节点区间
+- `StringPool` 字符串是 UTF-8 包内相对路径：以 `/` 分隔，不含 `.`/`..`、盘符、前导分隔符、
+  反斜杠或 NUL。recipe 必须以 `.recipe.toml` 结尾；data 非空时必须为
+  `*.material_data.toml/.mdb/.fb` 且 `data_row>=0`；data 为空时 `data_row==-1`。
+- 核心表全部必须存在（可为 0 行）；节点层级必须无环、单父、索引闭合；所有跨表索引和范围严格校验，
+  范围检查无 32 位溢出；table stride 必须与行宽一致；目录不得覆盖表。
 
-```cpp
-struct ModelPackHeader
-{
-  uint32_t magic;            // 'MDL2'
-  uint16_t version_major;    // 2
-  uint16_t version_minor;    // 0
-  uint32_t flags;            // bit0: little-endian
-  int32_t  model_name_index; // in NameTable
+#### 可选描述扩展表
 
-  uint32_t node_count;
-  uint32_t root_count;
-  uint32_t primitive_count;
-  uint32_t material_count;
-  uint32_t geometry_count;
-
-  uint32_t dir_offset;       // TableDirectory 在 ModelPayload 内的偏移
-  uint32_t dir_count;
-  uint32_t payload_size;
-  uint32_t reserved;
-};
-```
-
-#### TableDirectory（统一索引）
-
-每个表都用 `(type, offset, size, stride)` 描述，读取端不需要 `FindFile` 多次查找。
-
-```cpp
-struct ModelTableDesc
-{
-  uint32_t type;      // ModelTableType（1..11 核心，20..54 扩展）
-  uint32_t offset;    // 相对 ModelPayload 起始
-  uint32_t size;      // 字节数
-  uint32_t stride;    // 定长表的元素大小，变长表填 0
-};
-```
-
-#### 核心装配表
-
-- `NameTable`：节点/材质/挂点/动画名池
-- `NodeTable` + `NodePrimIndex` + `NodeChildIndex` + `RootIndex`：场景树
-- `TRSTable`：局部 TRS（40B/行，产物不存矩阵）
-- `BoundsTable`：节点/图元局部包围体
-- `PrimitiveTable`：引用 `GeometryTable` 的 `geometry_index` 与材质索引
-- `GeometryTable`：外部 `.geometry` 文件名（`StringPool` 偏移）
-- `MaterialTable`：材质名（`StringPool` 偏移）
-- `StringPool`：统一字符串池，所有名称/URI 只存 `(offset,length)`
-
-#### 可选描述扩展表（全部可选，未知表跳过）
-
-| type | 名称 | 说明 |
+| type | 名称 | 状态 |
 |---|---|---|
-| 20 | `ModelBoundsSummary` | 整模型局部 AABB + BoundingSphere（当前已导出） |
-| 21 | `ShadowProxyDesc` | 阴影代理指定：原几何/简单体/凸包/外部低模 |
-| 30 | `SimpleColliderTable` | Sphere/Box/Capsule/Cylinder/TaperedCapsule（面向 JoltPhysics） |
-| 31..34 | `ConvexHullLodTable` / `ConvexHullTable` / 顶点/索引 Blob | 多级凸包（Level 0 最精细，数值越大越粗） |
-| 40 | `LightTable` | glTF `KHR_lights_punctual` 灯光描述（占位） |
-| 41 | `SocketTable` | 命名挂点（占位） |
-| 50..54 | `SkeletonTable` / `JointTable` / 动画 Clip/Channel/Keyframe | 骨骼与关键帧/帧动画预留（占位） |
+| 20 | `ModelBoundsSummary` | 整模型局部 AABB + BoundingSphere（已导出/读取） |
+| 21 | `ShadowProxyDesc` | 预留，仅结构校验 |
+| 30 | `SimpleColliderTable` | 预留，仅结构校验 |
+| 31..34 | 多级凸包表与顶点/索引 Blob | 预留，仅结构校验 |
+| 40 / 41 | 灯光 / 命名挂点 | 预留，仅结构校验 |
+| 50..54 | 骨骼与动画 Clip/Channel/Keyframe | 预留，仅结构校验 |
 
-未支持的能力只保留格式、空解析占位与运行时只读空接口，不驱动当前渲染或物理。
+保留 type 12..19 视为非法；已知扩展表若存在必须布局合法；未知 type（非保留区间）跳过。
+未知版本拒绝。未支持能力只保留结构和空接口，不驱动渲染或物理。
 
-#### 与 MiniPack 的对接方式
+#### 材质导出与手工资产
 
-`ModelPackHeader` 与 `ModelPayload` 作为两个 MiniPack Entry 存储：前者为固定头，
-后者包含 TableDirectory、全部核心表和可选扩展表。`MiniPackMemory` 可一次映射后
-用指针视图直接访问，不需要二次拷贝。
+- 配方名默认 `GLTF.<base>.<sanitized-name>`；无名或重名使用稳定下标消歧。
+  `ModelExportPack` 与 `NativeMaterialExport` 共用同一命名函数，图元材质索引直接指向
+  `MaterialTable` 行；数据块行号 = glTF 原材质下标。
+- 导出时若目标 recipe / material_data / `.Tex2D` 已存在则不覆盖，包显式继续引用已有文件；
+  DamagedHelmet 手工 ORM 等人工资产得到保留。非 PBR 材质写出显式预期 recipe 路径但不伪造配方文件。
+- 装配端由 `ResolveSelfContainedModelMaterials` 按显式路径读取，不扫描目录、不按名匹配；
+  调用方显式 `recipe` / `recipe_table` 覆盖仍优先。
 
-#### 运行时加载路径
+#### 运行时加载与错误处理
 
-1. 读取/映射 Header 与单一 Payload，校验 magic/version/目录
-2. 核心表用指针视图直接解析节点树、图元和材质引用
-3. 解析 `ModelBoundsSummary`（若存在）与已知扩展占位
-4. 将 `PrimitiveTable`/`GeometryTable` 的外部 `.geometry` 引用交给几何流送系统异步加载
+1. `ParseModelPack` 作为单一入口校验 header、目录、核心表、索引与扩展；失败拒绝整包并报告错误码/表/行。
+2. 几何按 `Primitive.geometry_index -> GeometryTable` 加载并按 GeometryTable 行缓存复用；
+   任一几何失败导致模型装配失败，不发布部分成功模型。
+3. 依赖图和加载计划使用同一视图生成几何、recipe、material_data 边；编译计划只读字节，
+   缺失 recipe 时不伪造计划成功，装配时分类回退。
+4. 材质资源故障局部降级为 `ErrorChecker3D` 分类棋盘格并写日志，保留 `errors` 状态：
 
-#### 兼容策略
-
-旧版含 `GeometryViewTable(12)` / `GeometryBlob(13)` 的 MDL2 包不再新导出，
-运行时在迁移收口后拒绝并提示重新烘焙；扩展表均为可选，缺省即空描述。
+| 错误种类 | 触发 | 颜色 |
+|---|---|---|
+| `MissingMaterialSource` | recipe 缺失/无法加载/无可用来源 | 洋红 |
+| `UnknownMaterialDomain` | 领域不可解析 | 橙 |
+| `MissingTextureResource` | 必需纹理资源缺失/文件不存在 | 青 |
+| `MissingMaterialData` | material_data 缺失或解析失败 | 红 |
+| `InvalidMaterialDataRow` | 行号越界或绑定失败 | 棕 |
+| `MissingVertexNormal` / `MissingTextureUV` | 几何顶点格式缺法线/UV | 黄 / 蓝 |
 
 ---
 

@@ -30,4 +30,9 @@ namespace exporters
     // .model 的 MaterialTable 继续以 .material 文件名字符串承载材质名（引擎名匹配来源），
     // 但对应的 JSON 文件不再落盘。
     bool ExportNativeMaterials(const pure::Model &model, const std::filesystem::path &targetDir);
+
+    // Deterministic identity helpers shared by the recipe writer and .model pack writer.
+    std::string MakeNativeRecipeName(const pure::Model &model, std::size_t materialIndex);
+    std::string MakeNativeRecipeFileName(const pure::Model &model, std::size_t materialIndex);
+    std::string MakeNativeMaterialDataFileName(const pure::Model &model);
 }

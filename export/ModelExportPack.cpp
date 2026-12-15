@@ -15,7 +15,9 @@ namespace exporters
 {
     namespace
     {
-        constexpr uint32_t kModelPackV2Magic = 0x324C444Du; // 'MDL2'
+        constexpr uint32_t kModelPackV3Magic = 0x334C444Du; // 'MDL3'
+        constexpr uint16_t kModelPackVersionMajor = 3;
+        constexpr uint16_t kModelPackVersionMinor = 0;
 
         enum class ModelTableType : uint32_t
         {
@@ -79,15 +81,19 @@ namespace exporters
             int32_t  original_index;
             int32_t  geometry_index;
             int32_t  material_index;
-            uint32_t geometry_file_offset;
-            uint32_t geometry_file_length;
+            uint32_t reserved;
         };
 
         struct PackedMaterial
         {
             int32_t  original_index;
-            uint32_t file_offset;
-            uint32_t file_length;
+            int32_t  name_index;
+            uint32_t recipe_offset;
+            uint32_t recipe_length;
+            uint32_t data_offset;
+            uint32_t data_length;
+            int32_t  data_row;
+            uint32_t flags;
         };
 
         struct PackedGeometry
@@ -95,9 +101,13 @@ namespace exporters
             int32_t  original_index;
             uint32_t file_offset;
             uint32_t file_length;
+            uint32_t reserved;
         };
+        static_assert(sizeof(PackedPrimitive) == 16, "PackedPrimitive size mismatch");
+        static_assert(sizeof(PackedMaterial) == 32, "PackedMaterial size mismatch");
+        static_assert(sizeof(PackedGeometry) == 16, "PackedGeometry size mismatch");
 
-        // 整模型局部空间的汇总包围体（MDL2 表 20）。
+        // 整模型局部空间的汇总包围体（MDL3 表 20）。
         struct PackedModelBoundsSummary
         {
             float aabb_min[3];
@@ -255,40 +265,6 @@ namespace exporters
                 return { off, len };
             };
 
-            std::vector<PackedPrimitive> primitives;
-            primitives.reserve(data.primitives.size());
-            for (const auto &p : data.primitives)
-            {
-                const auto [off, len] = add_string(p.geometryFile);
-                PackedPrimitive pp{};
-                pp.original_index = p.originalIndex;
-                pp.geometry_index = p.geometryIndex;
-                pp.material_index = p.materialIndex.has_value() ? *p.materialIndex : -1;
-                pp.geometry_file_offset = off;
-                pp.geometry_file_length = len;
-                primitives.push_back(pp);
-            }
-
-            std::cout << "[V2 Export] PackedPrimitive count=" << primitives.size() << "\n";
-            for (std::size_t _pi = 0, _plim = std::min<std::size_t>(primitives.size(), 8); _pi < _plim; ++_pi)
-                std::cout << "[V2 Export]  prim[" << _pi << "] orig=" << primitives[_pi].original_index
-                          << " geo=" << primitives[_pi].geometry_index
-                          << " mat=" << primitives[_pi].material_index
-                          << " foff=" << primitives[_pi].geometry_file_offset
-                          << " flen=" << primitives[_pi].geometry_file_length << "\n";
-
-            std::vector<PackedMaterial> materials;
-            materials.reserve(data.materials.size());
-            for (const auto &m : data.materials)
-            {
-                const auto [off, len] = add_string(m.file);
-                PackedMaterial pm{};
-                pm.original_index = m.originalIndex;
-                pm.file_offset = off;
-                pm.file_length = len;
-                materials.push_back(pm);
-            }
-
             std::vector<PackedGeometry> geometries;
             geometries.reserve(data.geometries.size());
             for (const auto &g : data.geometries)
@@ -298,8 +274,49 @@ namespace exporters
                 pg.original_index = g.originalIndex;
                 pg.file_offset = off;
                 pg.file_length = len;
+                pg.reserved = 0;
                 geometries.push_back(pg);
             }
+
+            std::vector<PackedPrimitive> primitives;
+            primitives.reserve(data.primitives.size());
+            for (const auto &p : data.primitives)
+            {
+                PackedPrimitive pp{};
+                pp.original_index = p.originalIndex;
+                pp.geometry_index = p.geometryIndex;
+                pp.material_index = p.materialIndex.has_value() ? *p.materialIndex : -1;
+                pp.reserved = 0;
+                primitives.push_back(pp);
+            }
+
+            std::vector<PackedMaterial> materials;
+            materials.reserve(data.materials.size());
+            for (const auto &m : data.materials)
+            {
+                const auto [roff, rlen] = add_string(m.file);
+                uint32_t doff = 0, dlen = 0;
+                int32_t drow = -1;
+                if (!m.dataFile.empty() && m.dataRow >= 0)
+                {
+                    const auto data_ref = add_string(m.dataFile);
+                    doff = data_ref.first;
+                    dlen = data_ref.second;
+                    drow = m.dataRow;
+                }
+                PackedMaterial pm{};
+                pm.original_index = m.originalIndex;
+                pm.name_index = m.nameIndex;
+                pm.recipe_offset = roff;
+                pm.recipe_length = rlen;
+                pm.data_offset = doff;
+                pm.data_length = dlen;
+                pm.data_row = drow;
+                pm.flags = 0;
+                materials.push_back(pm);
+            }
+
+            std::cout << "[MDL3 Export] PackedPrimitive count=" << primitives.size() << "\n";
 
             // 几何不内嵌进 .model：PrimitiveTable/GeometryTable 只保存外部 .geometry 引用。
             (void)pack_dir;
@@ -327,25 +344,27 @@ namespace exporters
             std::vector<TableBlob> blobs;
             blobs.reserve(12);
 
-            auto push_blob = [&](ModelTableType t, const void *ptr, uint32_t size, uint32_t stride, uint32_t align)
+            auto push_blob = [&](ModelTableType t, const void *ptr, uint32_t size, uint32_t stride, uint32_t align, bool required = false)
             {
-                if (size == 0)
+                if (size == 0 && !required)
                     return;
                 blobs.push_back({ t, ptr, size, stride, align });
             };
 
-            push_blob(ModelTableType::NameTable, name_table_bytes.data(), static_cast<uint32_t>(name_table_bytes.size()), 0, 16);
-            push_blob(ModelTableType::NodeTable, nodes.data(), static_cast<uint32_t>(nodes.size() * sizeof(PackedNode)), sizeof(PackedNode), 16);
-            push_blob(ModelTableType::NodePrimIndex, node_prim_index.data(), static_cast<uint32_t>(node_prim_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
-            push_blob(ModelTableType::NodeChildIndex, node_child_index.data(), static_cast<uint32_t>(node_child_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
-            push_blob(ModelTableType::RootIndex, root_index.data(), static_cast<uint32_t>(root_index.size() * sizeof(int32_t)), sizeof(int32_t), 16);
-            const auto packed_trs_v2 = MakePackedTRS(data.trsTable);
-            push_blob(ModelTableType::TRSTable, packed_trs_v2.data(), static_cast<uint32_t>(packed_trs_v2.size() * sizeof(PackedTRSFlat)), sizeof(PackedTRSFlat), 16);
-            push_blob(ModelTableType::BoundsTable, packed_bounds.data(), static_cast<uint32_t>(packed_bounds.size() * sizeof(PackedBounds)), sizeof(PackedBounds), 16);
-            push_blob(ModelTableType::PrimitiveTable, primitives.data(), static_cast<uint32_t>(primitives.size() * sizeof(PackedPrimitive)), sizeof(PackedPrimitive), 16);
-            push_blob(ModelTableType::MaterialTable, materials.data(), static_cast<uint32_t>(materials.size() * sizeof(PackedMaterial)), sizeof(PackedMaterial), 16);
-            push_blob(ModelTableType::GeometryTable, geometries.data(), static_cast<uint32_t>(geometries.size() * sizeof(PackedGeometry)), sizeof(PackedGeometry), 16);
-            push_blob(ModelTableType::StringPool, string_pool.data(), static_cast<uint32_t>(string_pool.size()), 1, 16);
+            const auto packed_trs_v3 = MakePackedTRS(data.trsTable);
+            // Core tables are always present (possibly with zero rows) so consumers
+            // never have to guess whether an absent table means empty or corrupt.
+            push_blob(ModelTableType::NameTable, name_table_bytes.data(), static_cast<uint32_t>(name_table_bytes.size()), 0, 16, true);
+            push_blob(ModelTableType::NodeTable, nodes.data(), static_cast<uint32_t>(nodes.size() * sizeof(PackedNode)), sizeof(PackedNode), 16, true);
+            push_blob(ModelTableType::NodePrimIndex, node_prim_index.data(), static_cast<uint32_t>(node_prim_index.size() * sizeof(int32_t)), sizeof(int32_t), 16, true);
+            push_blob(ModelTableType::NodeChildIndex, node_child_index.data(), static_cast<uint32_t>(node_child_index.size() * sizeof(int32_t)), sizeof(int32_t), 16, true);
+            push_blob(ModelTableType::RootIndex, root_index.data(), static_cast<uint32_t>(root_index.size() * sizeof(int32_t)), sizeof(int32_t), 16, true);
+            push_blob(ModelTableType::TRSTable, packed_trs_v3.data(), static_cast<uint32_t>(packed_trs_v3.size() * sizeof(PackedTRSFlat)), sizeof(PackedTRSFlat), 16, true);
+            push_blob(ModelTableType::BoundsTable, packed_bounds.data(), static_cast<uint32_t>(packed_bounds.size() * sizeof(PackedBounds)), sizeof(PackedBounds), 16, true);
+            push_blob(ModelTableType::PrimitiveTable, primitives.data(), static_cast<uint32_t>(primitives.size() * sizeof(PackedPrimitive)), sizeof(PackedPrimitive), 16, true);
+            push_blob(ModelTableType::MaterialTable, materials.data(), static_cast<uint32_t>(materials.size() * sizeof(PackedMaterial)), sizeof(PackedMaterial), 16, true);
+            push_blob(ModelTableType::GeometryTable, geometries.data(), static_cast<uint32_t>(geometries.size() * sizeof(PackedGeometry)), sizeof(PackedGeometry), 16, true);
+            push_blob(ModelTableType::StringPool, string_pool.data(), static_cast<uint32_t>(string_pool.size()), 1, 16, true);
             if (optional_tables.has_bounds_summary)
                 push_blob(ModelTableType::ModelBoundsSummary, &optional_tables.bounds_summary,
                           static_cast<uint32_t>(sizeof(PackedModelBoundsSummary)),
@@ -374,9 +393,9 @@ namespace exporters
             std::memcpy(pb.buf.data() + dir_offset, descs.data(), descs.size() * sizeof(ModelTableDesc));
 
             ModelPackHeader header{};
-            header.magic = kModelPackV2Magic;
-            header.version_major = 2;
-            header.version_minor = 0;
+            header.magic = kModelPackV3Magic;
+            header.version_major = kModelPackVersionMajor;
+            header.version_minor = kModelPackVersionMinor;
             header.flags = 1; // little-endian
             header.model_name_index = data.modelNameIndex;
             header.node_count = static_cast<uint32_t>(data.nodes.size());
@@ -424,9 +443,9 @@ namespace exporters
         MiniPackBuilder builder;
         std::string err;
 
-        // V2 block-based layout for low-I/O loading path.
+        // MDL3 descriptor layout: unique geometry references + explicit material identities.
         if (!WriteModelPackEntries(builder, data, filePath.parent_path(), err))
-        { std::cerr << "[Export] pack v2 write fail: " << err << "\n"; return false; }
+        { std::cerr << "[Export] pack v3 write fail: " << err << "\n"; return false; }
 
         if (!write_pack(builder, filePath, err))
         { std::cerr << "[Export] pack write fail: " << err << "\n"; return false; }

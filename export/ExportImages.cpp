@@ -62,6 +62,18 @@ namespace exporters
             const std::string fileName = MakeExportedImageFileName(model, i, baseName, usages);
             auto outPath = targetDir / fileName;
 
+            // Preserve hand-edited/converted textures: if the converted asset already
+            // exists, the explicit recipe keeps referencing it and we do not overwrite it.
+            std::filesystem::path produced = outPath;
+            produced.replace_extension();
+            produced += ".Tex2D";
+            std::error_code exists_ec;
+            if (std::filesystem::exists(produced, exists_ec))
+            {
+                std::cout << "[Export] Preserving existing texture: " << produced.string() << "\n";
+                continue;
+            }
+
             if (img.data && !img.data->empty())
             {
                 // embedded image data

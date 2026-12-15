@@ -34,7 +34,10 @@ namespace exporters
     struct ModelMaterialExport
     {
         int32_t originalIndex { -1 };
-        std::string file;
+        int32_t nameIndex { -1 };
+        std::string file;       // explicit recipe path relative to model directory
+        std::string dataFile;   // explicit material_data path, empty = none
+        int32_t dataRow { -1 };
     };
 
     struct ModelGeometryExport
