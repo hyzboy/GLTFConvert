@@ -15,6 +15,32 @@
 
 namespace pure
 {
+    struct SkinAsset
+    {
+        std::string name;
+        int32_t skeleton_root = -1;
+        std::vector<int32_t> joint_nodes;
+        std::vector<std::string> joint_names;
+        std::vector<int32_t> joint_parents;
+        std::vector<TRS> bind_pose;
+        std::vector<float> inverse_bind_matrices; // 16 floats per joint
+    };
+
+    struct AnimChannelAsset
+    {
+        int32_t node = -1;
+        uint32_t path = 0;          // 0=T 1=R 2=S 3=weights
+        uint32_t interpolation = 0; // 0=Linear 1=Step 2=CubicSpline
+        std::vector<float> times;
+        std::vector<float> values;
+    };
+
+    struct AnimAsset
+    {
+        std::string name;
+        std::vector<AnimChannelAsset> channels;
+    };
+
     struct Model
     {
         std::string model_source;
@@ -28,6 +54,8 @@ namespace pure
         std::vector<Image> images;
         std::vector<Texture> textures;
         std::vector<Sampler> samplers;
+        std::vector<SkinAsset> skins;
+        std::vector<AnimAsset> animations;
 
         std::string GetBaseName() const
         {

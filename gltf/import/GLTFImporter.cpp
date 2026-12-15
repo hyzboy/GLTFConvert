@@ -10,6 +10,7 @@
 #include "gltf/GLTFScene.h"
 #include "gltf/GLTFModel.h"
 #include "gltf/import/GLTFExtensions.h"
+#include "gltf/import/GLTFImporter.h"
 
 namespace gltf
 {
@@ -87,6 +88,7 @@ namespace gltf
         ImportImages(asset,outModel.images);
         ImportTextures(asset,outModel.textures);
         ImportSamplers(asset,outModel.samplers);
+        ImportSkinAnimations(asset,outModel);
 
         // 节点局部变换的 Y-up→Z-up 转换与镜像感知分解在 ToNodeTransform() 内完成
         // （见 gltf/ToNodeTransform.cpp）；这里只转换图元顶点。

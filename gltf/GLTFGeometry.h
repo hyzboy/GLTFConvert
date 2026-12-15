@@ -28,4 +28,16 @@ struct GLTFGeometry
 
     IndexType indexType = IndexType::ERR;
     std::optional<std::size_t> indicesAccessorIndex;        // source accessor index for indices buffer
+
+    struct MorphTarget
+    {
+        bool has_position = false;
+        bool has_normal = false;
+        bool has_tangent = false;
+        std::vector<float> positions; // 3 floats per vertex
+        std::vector<float> normals;
+        std::vector<float> tangents;
+    };
+    std::vector<MorphTarget> morphTargets;
+    std::vector<float> morphWeights;
 };

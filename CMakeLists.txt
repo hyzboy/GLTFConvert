@@ -165,6 +165,7 @@ set(GLTF_IMPORT_FILES
     gltf/import/GLTFExtensions.cpp
     gltf/import/GLTFExtensions.h
     gltf/import/GLTFImporter.cpp
+    gltf/import/GLTFImportSkinAnim.cpp
     gltf/import/GLTFImporter.h
     gltf/import/GLTF2Pure.cpp
     gltf/import/SamplerMapping.cpp
@@ -241,6 +242,8 @@ set(EXPORT_FILES
     export/ExportProxies.h
     export/ExportCollision.cpp
     export/ExportCollision.h
+    export/ExportSkinAnim.cpp
+    export/ExportSkinAnim.h
     export/ExportPureModel.cpp
     export/ExportImages.cpp
     export/ExportImages.h

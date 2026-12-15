@@ -5,9 +5,107 @@
 #include "gltf/convert/ComputeMeshBounds.h"
 #include "gltf/import/SamplerMapping.h"
 #include "gltf/ConvertSettings.h"
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <unordered_map>
 
 namespace gltf
 {
+    static void CopySkins(const GLTFModel &src, pure::Model &dst)
+    {
+        glm::mat4 R = glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0));
+        glm::mat4 Rt = glm::transpose(R);
+        std::unordered_map<int32_t, int32_t> nodeParent;
+        for (size_t i = 0; i < src.nodes.size(); ++i)
+            for (int32_t c : src.nodes[i].children)
+                nodeParent[c] = static_cast<int32_t>(i);
+
+        for (const auto &skin : src.skins)
+        {
+            pure::SkinAsset out;
+            out.name = skin.name;
+            out.skeleton_root = skin.skeleton;
+            std::unordered_map<int32_t, int32_t> jointIndex;
+            for (size_t j = 0; j < skin.joints.size(); ++j)
+                jointIndex[static_cast<int32_t>(skin.joints[j])] = static_cast<int32_t>(j);
+            for (size_t j = 0; j < skin.joints.size(); ++j)
+            {
+                const int32_t nodeIdx = static_cast<int32_t>(skin.joints[j]);
+                out.joint_nodes.push_back(nodeIdx);
+                if (nodeIdx >= 0 && nodeIdx < static_cast<int32_t>(src.nodes.size()))
+                {
+                    out.joint_names.push_back(src.nodes[nodeIdx].name);
+                    out.bind_pose.push_back(src.nodes[nodeIdx].transform.trs);
+                }
+                else
+                {
+                    out.joint_names.push_back(std::string());
+                    out.bind_pose.push_back(TRS{});
+                }
+                int32_t parentJoint = -1;
+                auto pit = nodeParent.find(nodeIdx);
+                if (pit != nodeParent.end())
+                {
+                    auto jit = jointIndex.find(pit->second);
+                    if (jit != jointIndex.end()) parentJoint = jit->second;
+                }
+                out.joint_parents.push_back(parentJoint);
+            }
+            for (size_t j = 0; j < skin.joints.size(); ++j)
+            {
+                glm::mat4 m(1.0f);
+                if (j * 16 + 15 < skin.inverseBindMatrices.size())
+                {
+                    m = glm::make_mat4(&skin.inverseBindMatrices[j * 16]);
+                    m = R * m * Rt;
+                }
+                const float *p = glm::value_ptr(m);
+                out.inverse_bind_matrices.insert(out.inverse_bind_matrices.end(), p, p + 16);
+            }
+            dst.skins.push_back(std::move(out));
+        }
+    }
+
+    static void CopyAnimations(const GLTFModel &src, pure::Model &dst)
+    {
+        glm::quat r = glm::angleAxis(glm::radians(90.0f), glm::vec3(1, 0, 0));
+        glm::quat rInv = glm::inverse(r);
+        for (const auto &anim : src.animations)
+        {
+            pure::AnimAsset out;
+            out.name = anim.name;
+            for (const auto &ch : anim.channels)
+            {
+                pure::AnimChannelAsset ac;
+                ac.node = ch.nodeIndex == SIZE_MAX ? -1 : static_cast<int32_t>(ch.nodeIndex);
+                ac.path = static_cast<uint32_t>(ch.path);
+                ac.interpolation = static_cast<uint32_t>(ch.interpolation);
+                ac.times = ch.times;
+                ac.values = ch.values;
+                if (ch.path == 0 || ch.path == 2) // T/S: vec3 per keyframe
+                {
+                    for (size_t i = 0; i + 2 < ac.values.size(); i += 3)
+                    {
+                        const float x = ac.values[i], y = ac.values[i + 1], z = ac.values[i + 2];
+                        ac.values[i] = x; ac.values[i + 1] = -z; ac.values[i + 2] = y;
+                    }
+                }
+                else if (ch.path == 1) // R: quaternion (x,y,z,w)
+                {
+                    for (size_t i = 0; i + 3 < ac.values.size(); i += 4)
+                    {
+                        glm::quat q(ac.values[i + 3], ac.values[i], ac.values[i + 1], ac.values[i + 2]);
+                        glm::quat q2 = r * q * rInv;
+                        ac.values[i] = q2.x; ac.values[i + 1] = q2.y; ac.values[i + 2] = q2.z; ac.values[i + 3] = q2.w;
+                    }
+                }
+                out.channels.push_back(std::move(ac));
+            }
+            dst.animations.push_back(std::move(out));
+        }
+    }
+
     void                    CopyMaterials(                      std::vector<std::unique_ptr<pure::Material>> &     dstMaterials,   const std::vector<GLTFMaterial> &   srcMaterials, const pure::Model &model);
     void                    CopyScenes(                         std::vector<pure::Scene> &        dstScenes,      const std::vector<GLTFScene> &      srcScenes);
     void                    CopyNodes(                          std::vector<pure::Node> &         dstNodes,       const std::vector<GLTFNode> &       srcNodes);
@@ -38,6 +136,8 @@ namespace gltf
             return false;
         gltf::BuildPrimitives(dst.primitives, src.primitives, uniqueMap);
         gltf::BuildMeshes(dst.meshes, src.meshes);
+        CopySkins(src, dst);
+        CopyAnimations(src, dst);
 
         // compute mesh-level bounds from geometry positions
         convert::ComputeMeshBounds(dst);

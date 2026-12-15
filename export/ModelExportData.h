@@ -96,6 +96,8 @@ namespace exporters
         bool discrete_lod = false;
         int discrete_lod_levels = 3;
         int collision_mode = 0;
+        bool with_skeleton = false;
+        bool with_anim = false;
     };
 
     ModelExportData BuildModelExportData(const pure::Model &model,

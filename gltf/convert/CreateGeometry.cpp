@@ -79,6 +79,8 @@ namespace gltf
             pure::Geometry pg;
             pg.primitiveType = g.primitiveType;
 
+            GeometryAttribute joint_attr{}, weight_attr{};
+            bool has_joint_attr = false, has_weight_attr = false;
             if (!g.attributes.empty())
             {
                 pg.attributes.reserve(g.attributes.size());
@@ -204,11 +206,105 @@ namespace gltf
                         }
                         // Default: omitted
                     }
+                    else if((ga.name == "JOINTS_0" || ga.name == "WEIGHTS_0") && settings.with_skin)
+                    {
+                        if(ga.name == "JOINTS_0") { joint_attr = ga; has_joint_attr = true; }
+                        else { weight_attr = ga; has_weight_attr = true; }
+                    }
                     else
                     {
                         pg.attributes.push_back(ga);
                     }
                 }
+            }
+
+            if(settings.with_skin && has_joint_attr && has_weight_attr && pg.positions)
+            {
+                const size_t vc = pg.positions->size();
+                if(joint_attr.count == vc && weight_attr.count == vc)
+                {
+                    pure::SkinStream skin;
+                    skin.vertex_count = static_cast<uint32_t>(vc);
+                    skin.joints_per_vertex = 4;
+                    skin.joints.resize(vc * 4, 0);
+                    skin.weights.resize(vc * 4, 0.0f);
+                    bool ok = true;
+                    // joints: U8x4 or U16x4
+                    if(joint_attr.format == VK_FORMAT_R8G8B8A8_UINT && joint_attr.data.size() >= vc * 4)
+                    {
+                        for(size_t v=0; v<vc; ++v)
+                            for(int k=0;k<4;++k)
+                                skin.joints[v*4+k] = static_cast<uint16_t>(joint_attr.data[v*4+k]);
+                    }
+                    else if(joint_attr.format == VK_FORMAT_R16G16B16A16_UINT && joint_attr.data.size() >= vc * 8)
+                    {
+                        const uint16_t *p = reinterpret_cast<const uint16_t*>(joint_attr.data.data());
+                        for(size_t v=0; v<vc; ++v)
+                            for(int k=0;k<4;++k)
+                                skin.joints[v*4+k] = p[v*4+k];
+                    }
+                    else ok = false;
+
+                    auto read_w = [&](size_t idx)->float
+                    {
+                        if(weight_attr.format == VK_FORMAT_R8G8B8A8_UNORM)
+                            return static_cast<float>(weight_attr.data[idx]) / 255.0f;
+                        if(weight_attr.format == VK_FORMAT_R16G16B16A16_UNORM)
+                        {
+                            uint16_t u; std::memcpy(&u, weight_attr.data.data() + idx * 2, 2);
+                            return static_cast<float>(u) / 65535.0f;
+                        }
+                        if(weight_attr.format == VK_FORMAT_R32G32B32A32_SFLOAT)
+                        {
+                            float f; std::memcpy(&f, weight_attr.data.data() + idx * 4, 4);
+                            return f;
+                        }
+                        return 0.0f;
+                    };
+                    if(ok)
+                    {
+                        const size_t wbytes = weight_attr.format == VK_FORMAT_R8G8B8A8_UNORM ? 1
+                                            : weight_attr.format == VK_FORMAT_R16G16B16A16_UNORM ? 2
+                                            : weight_attr.format == VK_FORMAT_R32G32B32A32_SFLOAT ? 4 : 0;
+                        if(wbytes == 0 || weight_attr.data.size() < vc * 4 * wbytes) ok = false;
+                        else
+                        {
+                            for(size_t v=0; v<vc; ++v)
+                            {
+                                float sum = 0.0f;
+                                for(int k=0;k<4;++k)
+                                {
+                                    const float w = read_w(v*4+k);
+                                    skin.weights[v*4+k] = w;
+                                    sum += w;
+                                }
+                                if(sum > 1e-8f)
+                                    for(int k=0;k<4;++k)
+                                        skin.weights[v*4+k] /= sum;
+                            }
+                        }
+                    }
+                    if(ok) pg.skin = std::move(skin);
+                }
+            }
+
+            if(settings.with_morph && !g.morphTargets.empty())
+            {
+                pg.morph_targets.reserve(g.morphTargets.size());
+                for(size_t ti=0; ti<g.morphTargets.size(); ++ti)
+                {
+                    const auto &mt = g.morphTargets[ti];
+                    pure::MorphTargetDeltas out;
+                    out.has_position = mt.has_position;
+                    out.has_normal = mt.has_normal;
+                    out.has_tangent = mt.has_tangent;
+                    out.weight = ti < g.morphWeights.size() ? g.morphWeights[ti] : 0.0f;
+                    out.positions = mt.positions;
+                    out.normals = mt.normals;
+                    out.tangents = mt.tangents;
+                    pg.morph_targets.push_back(std::move(out));
+                }
+                pg.morph_weights = g.morphWeights;
             }
 
             if (g.indices)

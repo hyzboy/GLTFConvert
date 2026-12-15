@@ -77,6 +77,10 @@ void GLTFConvert_InitDefaultOptions(GLTFConvertOptions *options)
     options->discrete_lod     = false;
     options->discrete_lod_levels = 3;
     options->collision_mode   = 0;
+    options->with_skin        = false;
+    options->with_morph       = false;
+    options->with_skeleton    = false;
+    options->with_anim        = false;
     options->normal_format    = GLTF_NORMAL_V2UN8;
     options->export_tangent   = false;
     options->build_meshlets   = true;
@@ -273,6 +277,10 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     convertSettings.normal_format = static_cast<pure::NormalExportFormat>(options->normal_format);
     convertSettings.export_tangent = options->export_tangent;
     convertSettings.build_meshlets = options->build_meshlets;
+    convertSettings.with_skin = options->with_skin;
+    convertSettings.with_morph = options->with_morph;
+    convertSettings.with_skeleton = options->with_skeleton;
+    convertSettings.with_anim = options->with_anim;
     convertSettings.cluster_lod = lodParams;
 
     EmitProgress(options, 0.15f, "Parsing glTF");
@@ -350,6 +358,8 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     export_options.discrete_lod = options->discrete_lod;
     export_options.discrete_lod_levels = options->discrete_lod_levels;
     export_options.collision_mode = options->collision_mode;
+    export_options.with_skeleton = options->with_skeleton;
+    export_options.with_anim = options->with_anim;
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");

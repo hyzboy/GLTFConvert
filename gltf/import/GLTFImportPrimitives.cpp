@@ -125,6 +125,38 @@ namespace gltf
         }
     }
 
+    static bool AccessorToFloats(const fastgltf::Asset &asset, const fastgltf::Accessor &acc, std::vector<float> &out)
+    {
+        std::vector<std::byte> bytes;
+        if (!CopyAccessorToBytes(asset, acc, bytes)) return false;
+        out.clear();
+        if (acc.componentType == fastgltf::ComponentType::Float)
+        {
+            if (bytes.size() % sizeof(float) != 0) return false;
+            out.resize(bytes.size() / sizeof(float));
+            std::memcpy(out.data(), bytes.data(), bytes.size());
+            return true;
+        }
+        if (acc.componentType == fastgltf::ComponentType::UnsignedByte)
+        {
+            out.resize(bytes.size());
+            for (size_t i = 0; i < bytes.size(); ++i)
+                out[i] = static_cast<float>(static_cast<uint8_t>(bytes[i])) / (acc.normalized ? 255.0f : 1.0f);
+            return true;
+        }
+        if (acc.componentType == fastgltf::ComponentType::UnsignedShort)
+        {
+            out.resize(bytes.size() / 2);
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                uint16_t v; std::memcpy(&v, bytes.data() + i * 2, 2);
+                out[i] = static_cast<float>(v) / (acc.normalized ? 65535.0f : 1.0f);
+            }
+            return true;
+        }
+        return false;
+    }
+
     bool ImportPrimitives(const fastgltf::Asset &asset,std::vector<GLTFPrimitive> &primitives,const char *&error)
     {
         const auto fail = [&](const char *message) { error=message; return false; };
@@ -205,6 +237,41 @@ namespace gltf
                     else
                         return fail("cannot read index accessor");
                 }
+                for (const auto &target : prim.targets)
+                {
+                    GLTFGeometry::MorphTarget mt;
+                    for (const auto &tattr : target)
+                    {
+                        if (tattr.accessorIndex >= asset.accessors.size()) continue;
+                        const auto &acc = asset.accessors[tattr.accessorIndex];
+                        std::vector<float> vals;
+                        if (!AccessorToFloats(asset, acc, vals)) continue;
+                        if (tattr.name == "POSITION" || tattr.name == "NORMAL")
+                        {
+                            for (size_t i = 0; i + 2 < vals.size(); i += 3)
+                            {
+                                float nx = vals[i], ny = -vals[i + 2], nz = vals[i + 1];
+                                vals[i] = nx; vals[i + 1] = ny; vals[i + 2] = nz;
+                            }
+                            if (tattr.name == "POSITION") { mt.positions = std::move(vals); mt.has_position = true; }
+                            else { mt.normals = std::move(vals); mt.has_normal = true; }
+                        }
+                        else if (tattr.name == "TANGENT")
+                        {
+                            const size_t comps = fastgltf::getNumComponents(acc.type);
+                            for (size_t i = 0; i + 2 < vals.size(); i += comps)
+                            {
+                                float nx = vals[i], ny = -vals[i + 2], nz = vals[i + 1];
+                                vals[i] = nx; vals[i + 1] = ny; vals[i + 2] = nz;
+                            }
+                            mt.tangents = std::move(vals); mt.has_tangent = true;
+                        }
+                    }
+                    p.geometry.morphTargets.push_back(std::move(mt));
+                }
+                for (const auto &w : mesh.weights)
+                    p.geometry.morphWeights.push_back(static_cast<float>(w));
+
                 if(prim.materialIndex) p.material=*prim.materialIndex;
                 primitives.emplace_back(std::move(p));
             }

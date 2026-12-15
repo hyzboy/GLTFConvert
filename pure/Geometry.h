@@ -15,6 +15,25 @@
 
 namespace pure
 {
+    struct SkinStream
+    {
+        uint32_t vertex_count = 0;
+        uint32_t joints_per_vertex = 4;
+        std::vector<uint16_t> joints;   // vertex_count * 4
+        std::vector<float> weights;     // vertex_count * 4 (normalized)
+    };
+
+    struct MorphTargetDeltas
+    {
+        bool has_position = false;
+        bool has_normal = false;
+        bool has_tangent = false;
+        float weight = 0.0f;
+        std::vector<float> positions;
+        std::vector<float> normals;
+        std::vector<float> tangents;
+    };
+
     struct Geometry
     {
         PrimitiveType                           primitiveType   =PrimitiveType::Triangles;
@@ -31,6 +50,10 @@ namespace pure
         std::optional<MeshletData>              meshlets;                                           // Optional meshlet data
 
         std::optional<int32_t>                  material;                                           // index into Model::materials
+
+        std::optional<SkinStream>               skin;                                               // optional skinning stream
+        std::vector<MorphTargetDeltas>          morph_targets;                                      // optional morph targets
+        std::vector<float>                      morph_weights;                                      // default weights
     };
 
     struct GeometryExportOptions

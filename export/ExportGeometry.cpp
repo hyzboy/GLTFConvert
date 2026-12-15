@@ -568,6 +568,74 @@ namespace pure
             return add_entry(builder, "cluster_triangles", triangleBuf, err);
         }
 
+        bool add_skin_entries(MiniPackBuilder &builder, const Geometry &geometry, std::string &err)
+        {
+            if (!geometry.skin.has_value()) return true;
+            const SkinStream &s = *geometry.skin;
+            LeBuffer meta;
+            meta.U32(s.vertex_count);
+            meta.U32(s.joints_per_vertex);
+            meta.U32(0u); // weight format: 0 = float32
+            if (!add_entry(builder, "skin_meta", meta, err)) return false;
+
+            LeBuffer joints;
+            for (uint16_t j : s.joints) joints.U16(j);
+            if (!add_entry(builder, "skin_joints", joints, err)) return false;
+
+            LeBuffer weights;
+            for (float w : s.weights) weights.F32(w);
+            if (!add_entry(builder, "skin_weights", weights, err)) return false;
+            return true;
+        }
+
+        bool add_morph_entries(MiniPackBuilder &builder, const Geometry &geometry, std::string &err)
+        {
+            if (geometry.morph_targets.empty()) return true;
+            uint32_t vertex_count = 0;
+            if (geometry.positions) vertex_count = static_cast<uint32_t>(geometry.positions->size());
+            else if (!geometry.attributes.empty()) vertex_count = geometry.attributes[0].count;
+
+            LeBuffer meta;
+            meta.U32(static_cast<uint32_t>(geometry.morph_targets.size()));
+            meta.U32(vertex_count);
+            for (size_t i = 0; i < geometry.morph_targets.size(); ++i)
+            {
+                const auto &t = geometry.morph_targets[i];
+                uint8_t flags = (t.has_position ? 1u : 0u) | (t.has_normal ? 2u : 0u) | (t.has_tangent ? 4u : 0u);
+                meta.U8(flags);
+                meta.U32(static_cast<uint32_t>(t.positions.size()));
+                meta.U32(static_cast<uint32_t>(t.normals.size()));
+                meta.U32(static_cast<uint32_t>(t.tangents.size()));
+                meta.F32(t.weight);
+            }
+            if (!add_entry(builder, "morph_meta", meta, err)) return false;
+
+            for (size_t i = 0; i < geometry.morph_targets.size(); ++i)
+            {
+                const auto &t = geometry.morph_targets[i];
+                const std::string prefix = "morph_target_" + std::to_string(i);
+                if (!t.positions.empty())
+                {
+                    LeBuffer b;
+                    for (float v : t.positions) b.F32(v);
+                    if (!add_entry(builder, (prefix + "_positions").c_str(), b, err)) return false;
+                }
+                if (!t.normals.empty())
+                {
+                    LeBuffer b;
+                    for (float v : t.normals) b.F32(v);
+                    if (!add_entry(builder, (prefix + "_normals").c_str(), b, err)) return false;
+                }
+                if (!t.tangents.empty())
+                {
+                    LeBuffer b;
+                    for (float v : t.tangents) b.F32(v);
+                    if (!add_entry(builder, (prefix + "_tangents").c_str(), b, err)) return false;
+                }
+            }
+            return true;
+        }
+
         bool write_pack(MiniPackBuilder &builder,const std::string &filename,std::string &err)
         {
             auto writer=create_file_writer(filename);
@@ -628,6 +696,16 @@ namespace pure
             return false;
         }
         if(!add_attributes_entries(builder,geometry,header,err))
+        {
+            std::cerr<<"Error: "<<err<<std::endl;
+            return false;
+        }
+        if(!add_skin_entries(builder,geometry,err))
+        {
+            std::cerr<<"Error: "<<err<<std::endl;
+            return false;
+        }
+        if(!add_morph_entries(builder,geometry,err))
         {
             std::cerr<<"Error: "<<err<<std::endl;
             return false;

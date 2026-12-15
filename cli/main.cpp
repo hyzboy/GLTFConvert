@@ -21,6 +21,10 @@ static void PrintUsage()
               << "  --normal-v2hf               Export normals as 2-component half-float\n"
               << "  --normal-v3f                Export normals as 3-component float3\n"
               << "  --with-tangent              Compute and export vertex tangents\n"
+              << "  --with-skin                 Export skinning stream as separate .geometry chunks\n"
+              << "  --with-morph                Export morph targets as separate .geometry chunks\n"
+              << "  --with-skeleton             Export standalone .skeleton file\n"
+              << "  --with-anim                 Export standalone .anim animation clips\n"
               << "  --collision=MODE            Export standalone .collision: none|trimesh|convex|vhacd (default none)\n"
               << "  --shadow-proxy              Export position-only simplified .shadow.geometry\n"
               << "  --discrete-lod[=N]          Export traditional discrete LODs .lodN.geometry (default 3)\n"
@@ -145,6 +149,10 @@ int main(int argc, char *argv[])
         if (a == "--normal-v3f" || a == "--normal-format=v3f") { options.normal_format = GLTF_NORMAL_V3F; continue; }
         if (a == "--with-tangent") { options.export_tangent = true; continue; }
         if (a == "--shadow-proxy") { options.shadow_proxy = true; continue; }
+        if (a == "--with-skin") { options.with_skin = true; continue; }
+        if (a == "--with-morph") { options.with_morph = true; continue; }
+        if (a == "--with-skeleton") { options.with_skeleton = true; continue; }
+        if (a == "--with-anim") { options.with_anim = true; continue; }
         if (a.rfind("--collision=", 0) == 0)
         {
             const std::string m = a.substr(12);

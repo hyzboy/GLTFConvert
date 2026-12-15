@@ -49,6 +49,10 @@ typedef struct GLTFConvertOptions
     bool discrete_lod;               // 是否导出传统离散 LOD .lodN.geometry (默认 false)
     int  discrete_lod_levels;        // 离散 LOD 级数 (默认 3)
     int  collision_mode;             // 0=none 1=trimesh 2=convex 3=vhacd (默认 0)
+    bool with_skin;                  // 导出蒙皮流为 .geometry 独立块 (默认 false)
+    bool with_morph;                 // 导出 Morph Target 为 .geometry 独立块 (默认 false)
+    bool with_skeleton;              // 导出独立 .skeleton 文件 (默认 false)
+    bool with_anim;                  // 导出独立 .anim 动画文件 (默认 false)
 
     GLTFNormalFormat normal_format;  // 法线导出格式 (默认 GLTF_NORMAL_V2UN8)
     bool export_tangent;             // 是否导出切线 (默认 false)

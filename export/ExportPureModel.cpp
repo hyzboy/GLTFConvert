@@ -17,6 +17,7 @@
 #include "ModelExportToml.h"
 #include "ExportProxies.h"
 #include "ExportCollision.h"
+#include "ExportSkinAnim.h"
 #include <nlohmann/json.hpp>
 #include <glm/glm.hpp>
 
@@ -162,6 +163,8 @@ namespace exporters
             proxyOptions.discrete_lod_levels = exportOptions.discrete_lod_levels;
             ExportProxies(sm, targetDir, proxyOptions);
             ExportCollision(sm, targetDir, exportOptions.collision_mode);
+            if (exportOptions.with_skeleton) ExportSkeletons(sm, targetDir);
+            if (exportOptions.with_anim) ExportAnimations(sm, targetDir);
         }
         if(!ExportMeshes(sm,targetDir)) return false;
         if(exportOptions.write_stats_json)

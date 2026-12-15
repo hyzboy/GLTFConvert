@@ -12,6 +12,35 @@
 #include "gltf/GLTFTexture.h"
 #include "gltf/GLTFSampler.h"
 
+struct GLTFSkin
+{
+    std::string name;
+    int32_t skeleton = -1;
+    std::vector<size_t> joints;
+    std::vector<float> inverseBindMatrices; // 16 floats per joint, column-major
+};
+
+struct GLTFAnimChannelData
+{
+    size_t nodeIndex = SIZE_MAX;
+    int path = 0;          // 0=T 1=R 2=S 3=weights
+    int interpolation = 0; // 0=Linear 1=Step 2=CubicSpline
+    std::vector<float> times;
+    std::vector<float> values; // vec3/vec4 per keyframe, or weights per keyframe
+};
+
+struct GLTFAnimation
+{
+    std::string name;
+    std::vector<GLTFAnimChannelData> channels;
+};
+
+struct GLTFSkinMorphData
+{
+    std::vector<GLTFSkin> skins;
+    std::vector<GLTFAnimation> animations;
+};
+
 struct GLTFModel
 {
     std::string source;
@@ -25,4 +54,6 @@ struct GLTFModel
     std::vector<GLTFImage> images; // imported images
     std::vector<GLTFTexture> textures; // imported texture infos (texture to image mapping)
     std::vector<GLTFSampler> samplers; // imported samplers
+    std::vector<GLTFSkin> skins;
+    std::vector<GLTFAnimation> animations;
 };
