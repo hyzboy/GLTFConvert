@@ -36,6 +36,7 @@ verify_transform_chain.py —— GLTFConvert 变换链检查（节点局部变�
 import argparse
 import base64
 import json
+import tomllib
 import math
 import os
 import re
@@ -314,27 +315,35 @@ def node_positions(doc, buffers, raw_node, max_count=MAX_CHECK_POINTS):
     return [struct.unpack_from("<3f", buf, off + i * stride) for i in range(acc["count"])]
 
 
-def load_export_nodes(json_path):
-    """导出 JSON 的字段约定：`trsTable` 的 r = [w,x,y,z]；节点只有 `trs`（局部 TRS 下标，缺 = 单位）。
+def load_export_nodes(toml_path):
+    """导出 `.model.toml` 的字段约定：`[[trs]]` 的 rotation = [w,x,y,z]；
+    `[[nodes]]` 的 trs_index 缺省/-1 = 单位变换，children 为场景内局部下标。
 
     产物**不存矩阵**（T5）⇒ 节点的 local 由 TRS 展开、world 由本函数按层级组合（父 world × 子 local）。
     """
-    j = json.load(open(json_path, encoding="utf-8"))
-    names = j.get("nameTable", [])
-    trs_tbl = j.get("trsTable", [])
+    with open(toml_path, "rb") as fp:
+        j = tomllib.load(fp)
+    names = [x.get("name", "") for x in j.get("names", [])]
+    trs_tbl = j.get("trs", [])
+    nodes = j.get("nodes", [])
+    local_to_orig = [n.get("original_index", i) for i, n in enumerate(nodes)]
     out = []
-    for n in j.get("nodes", []):
-        e = {"index": n["index"],
-             "name": names[n["nameIndex"]] if "nameIndex" in n else "",
-             "has_children": bool(n.get("children")),
-             "boundsIndex": n.get("boundsIndex"),
-             "children": n.get("children", []),
+    for pos, n in enumerate(nodes):
+        local_children = n.get("children", [])
+        e = {"index": local_to_orig[pos],
+             "name": names[n["name_index"]] if "name_index" in n and n["name_index"] < len(names) else "",
+             "has_children": bool(local_children),
+             "boundsIndex": n.get("bounds_index"),
+             "children": [local_to_orig[c] for c in local_children if 0 <= c < len(local_to_orig)],
              "trsM": m_ident()}
-        if "trs" in n:
-            t = trs_tbl[n["trs"]]
-            rw = t["r"]                                              # [w,x,y,z]
-            e["trs"] = t
-            e["trsM"] = m_trs(t["t"], (rw[1], rw[2], rw[3], rw[0]), t["s"])
+        trs_idx = n.get("trs_index", -1)
+        if 0 <= trs_idx < len(trs_tbl):
+            t = trs_tbl[trs_idx]
+            rw = t.get("rotation", [1.0, 0.0, 0.0, 0.0])             # [w,x,y,z]
+            e["trs"] = {"t": t.get("translation", [0.0, 0.0, 0.0]),
+                        "r": rw,
+                        "s": t.get("scale", [1.0, 1.0, 1.0])}
+            e["trsM"] = m_trs(e["trs"]["t"], (rw[1], rw[2], rw[3], rw[0]), e["trs"]["s"])
             e["quat_len"] = math.sqrt(sum(v * v for v in rw))
         out.append(e)
 
@@ -351,7 +360,10 @@ def load_export_nodes(json_path):
             w = m_mul(by_index[p]["trsM"], w)
             p = parent.get(p)
         e["worldM"] = w
-    return out, j
+    exp = {"boundsTable": [{"aabbMin": b.get("aabb_min", [0.0, 0.0, 0.0]),
+                            "aabbMax": b.get("aabb_max", [0.0, 0.0, 0.0])}
+                           for b in j.get("bounds", [])]}
+    return out, exp
 
 
 def safe_name(s):
@@ -389,33 +401,42 @@ def classify_required(gltf):
 
 
 def find_scene_jsons(outdir):
-    """产物里**全部**场景 JSON：`<outdir>/<模型名>/<模型名>.StaticMesh/<场景名>.json`。
+    """产物里**全部**场景描述：`<outdir>/<模型名>.StaticMesh/<base>[.sceneN].model.toml`。
 
-    A4 起转换器把源文件的**每个场景**都导出（多场景命名 `scene<N>`，单场景沿用源场景名），
-    所以这里返回列表；用"含 nodes/geometries"判定是不是场景文件（贴图清单等 json 排除）。
+    A4 起转换器把源文件的**每个场景**都导出（多场景命名 `scene<N>`，单场景输出 `<base>.model.toml`），
+    所以这里返回列表；用 kind=model 且含 nodes 判定是不是场景文件。
     """
     out = []
     for dp, _dns, fns in os.walk(outdir):
         for f in fns:
-            if not f.endswith(".json"):
+            if not f.endswith(".model.toml"):
                 continue
             p = os.path.join(dp, f)
             try:
-                with open(p, encoding="utf-8") as fp:
-                    j = json.load(fp)
+                with open(p, "rb") as fp:
+                    j = tomllib.load(fp)
             except Exception:
                 continue
-            if isinstance(j, dict) and "nodes" in j and ("boundsTable" in j or "geometries" in j):
+            if isinstance(j, dict) and j.get("kind") == "model" and "nodes" in j:
                 out.append(p)
     return sorted(out)
 
 
 def scene_index_of(jpath, doc):
-    """导出文件 → 源场景序号。多场景命名是 `<base>.scene<N>` ⇒ N；
-    单场景命名沿用源场景名 ⇒ 视为源文件的默认场景（glTF `scene` 字段）。"""
-    stem = os.path.splitext(os.path.basename(jpath))[0]
+    """导出文件 → 源场景序号。多场景命名是 `<base>.scene<N>.model.toml` ⇒ N；
+    单场景输出 `<base>.model.toml` ⇒ 视为源文件的默认场景（glTF `scene` 字段）。"""
+    stem = os.path.basename(jpath)
+    if stem.endswith(".model.toml"):
+        stem = stem[:-len(".model.toml")]
     m = re.search(r"scene(\d+)$", stem)
-    return int(m.group(1)) if m else doc.get("scene", 0)
+    if m:
+        return int(m.group(1))
+    try:
+        with open(jpath, "rb") as fp:
+            j = tomllib.load(fp)
+        return int(j.get("import", {}).get("scene_index", doc.get("scene", 0)))
+    except Exception:
+        return doc.get("scene", 0)
 
 
 # ──────────────────────────────────────────────────────────────── 检查用例 ──
@@ -435,7 +456,7 @@ def check_good_scene(name, gltf, exe, work, tolerance, bounds_tol, config, dname
 
     jpaths = find_scene_jsons(outdir)
     if not jpaths:
-        raise Failure("找不到导出 JSON（%s）" % outdir)
+        raise Failure("找不到导出 .model.toml（%s）" % outdir)
 
     scenes = doc.get("scenes", [])
     if scenes:

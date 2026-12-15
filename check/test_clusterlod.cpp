@@ -864,7 +864,7 @@ namespace
         CHECK_EQ(sizeof(pure::MeshletDescriptor), 16ull);
         CHECK_EQ(offsetof(pure::ClusterRecord, refined_group), 16ull);
         CHECK_EQ(offsetof(pure::ClusterGroupRecord, error), 32ull);
-        CHECK_EQ(pure::kClusterFormatVersion, 2u);
+        CHECK_EQ(pure::kClusterFormatVersion, 3u);
         CHECK_EQ(pure::kClusterGroupNone, 0xFFFFFFFFu);
     }
 } // namespace

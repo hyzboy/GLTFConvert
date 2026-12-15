@@ -33,7 +33,7 @@ python check/verify_transform_chain.py --exe <GLTFConvert.exe> --keep          #
 python check/verify_transform_chain.py --exe <GLTFConvert.exe> --report r.json # 机器可读结果
 ```
 
-- 只依赖 **Python 3 标准库**；除可执行文件外不需要仓库、不需要资产（合成用例自带顶点数据）。
+- 只依赖 **Python 3 标准库**（需 Python 3.11+ 自带 `tomllib` 解析 `.model.toml`）；除可执行文件外不需要仓库、不需要资产（合成用例自带顶点数据）。
 - **只支持 glTF 2.0**（与 fastgltf / 转换器同口径）；1.x 会给出明确错误
   （仓库里的 `res/model/color_teapot_spheres.gltf` 是 assimp 导出的 glTF 1.0，不能用它当样本）。
 - 退出码：`0` 通过 / `2` 有检查失败 / `3` 环境或用法错误。
