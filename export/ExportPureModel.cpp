@@ -14,9 +14,18 @@
 #include "ExportImages.h"
 #include "MeshExporter.h" // added
 #include "ExportFileNames.h"
+#include "ModelExportToml.h"
 
 namespace exporters
 {
+    namespace
+    {
+        ModelImportInfo g_model_import_info;
+    }
+
+    void SetModelImportInfo(const ModelImportInfo &info) { g_model_import_info = info; }
+    const ModelImportInfo &GetModelImportInfo() { return g_model_import_info; }
+
     void ExportGeometries(pure::Model *model,const std::filesystem::path &targetDir);
 
     static std::string stem_noext(const std::filesystem::path &p)
@@ -111,8 +120,8 @@ namespace exporters
 
         if(!sm.scenes.empty())
         {
-            // 多场景：逐个导出，命名 `<base>.sceneN.json/.model`（用户拍板口径 `sceneN`）；
-            // 单场景：`<base>.json/.model`（不再拼接 glTF 场景名 —— 导出物的身份是模型）。
+            // 多场景：逐个导出作者态 `<base>.sceneN.model.toml`；
+            // 单场景：`<base>.model.toml`。二进制 `.model` 只由 AssetBakeTool 生成。
             const bool multiScene = sm.scenes.size() > 1;
             for(std::size_t si=0; si<sm.scenes.size(); ++si)
             {
@@ -122,11 +131,8 @@ namespace exporters
 
                 auto data=BuildModelExportData(sm,si,baseName);
 
-                auto jsonPath=targetDir/MakeModelJsonFileName(baseName,sceneName);
-                if(!WriteModelJson(data,jsonPath)) return false;
-
-                auto packPath=targetDir/MakeModelPackFileName(baseName,sceneName);
-                if(!WriteModelPack(data,packPath)) return false;
+                auto tomlPath=targetDir/MakeModelTomlFileName(baseName,sceneName);
+                if(!WriteModelToml(data,si,tomlPath)) return false;
             }
         }
 

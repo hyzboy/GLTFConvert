@@ -63,10 +63,37 @@ namespace exporters
         std::vector<ModelGeometryExport>  geometries;
     };
 
+    /// [import] 元数据：原始 glTF/GLB 来源与关键导出参数，供未来 Re-import 使用。
+    struct ModelImportInfo
+    {
+        std::string source;
+        std::string source_absolute;
+        std::string normal_format { "V2UN8" };
+        bool export_images { true };
+        bool allow_u8_indices { false };
+        bool export_tangent { false };
+        bool build_meshlets { true };
+        bool cluster_lod { false };
+        int32_t lod_max_depth { 0 };
+        float lod_reduction { 0.5f };
+        float lod_error { -1.0f };
+        int32_t lod_group_size { 32 };
+        int32_t lod_target_triangles { 0 };
+        int32_t lod_min_triangles { 0 };
+        bool lod_strict_target { false };
+        bool lod_boundary_check_strict { true };
+        bool lod_boundary_lock_triangles { false };
+        bool dgf_enabled { false };
+        int32_t dgf_target_bits { 12 };
+    };
+
+    void SetModelImportInfo(const ModelImportInfo &info);
+    const ModelImportInfo &GetModelImportInfo();
+
     ModelExportData BuildModelExportData(const pure::Model &model,
                                          std::size_t sceneIndex,
                                          const std::string &geometryBaseName);
 
-    bool WriteModelJson(const ModelExportData &data, const std::filesystem::path &filePath);
-    bool WriteModelPack(const ModelExportData &data, const std::filesystem::path &filePath);
+    bool WriteModelToml(const ModelExportData &data, std::size_t sceneIndex,
+                        const std::filesystem::path &filePath);
 }

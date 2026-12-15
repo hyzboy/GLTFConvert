@@ -240,8 +240,7 @@ set(EXPORT_FILES
     export/ExportImages.cpp
     export/ExportImages.h
     export/ModelExportBuild.cpp
-    export/ModelExportJson.cpp
-    export/ModelExportPack.cpp
+    export/ModelExportToml.cpp
     export/NativeMaterialExport.cpp
     export/NativeMaterialExport.h
     export/MeshExporter.cpp

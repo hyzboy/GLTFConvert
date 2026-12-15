@@ -253,9 +253,8 @@ struct PBRMaterial : Material {
 │  - ExportGeometries    │  → .geometry 二进制
 │  - ExportMeshes        │  → .mesh JSON
 │  - ExportImages        │  → 图像文件（复制或 TexConv 转换）
-│  - BuildSceneExportData│  构建场景导出数据
-│  - WriteSceneJson      │  → .json
-│  - WriteModelPack      │  → .model 二进制
+│  - BuildModelExportData│  构建场景导出数据
+│  - WriteModelToml      │  → .model.toml 作者态
 └────────────────────────┘
 ```
 
@@ -274,8 +273,7 @@ struct PBRMaterial : Material {
 | 材质数据块 | `<baseName>.material_data.toml` | `Sword.material_data.toml` |
 | Mesh | `<meshName>.mesh` 或 `mesh.<index>.mesh` | `Body.mesh` |
 | 图像 | `<baseName>.<imgName>.<ext>` / 无名图 `<baseName>.image.<index>[.<Usage>].<ext>`，TexConv 直出同名 `.Tex2D` | `Sword.Albedo.png` → `Sword.Albedo.Tex2D` |
-| 场景 JSON | `<baseName>.<sceneName>.json` | `Sword.Scene.json` |
-| 模型 Pack | `<baseName>.<sceneName>.model`（单场景无 sceneName 段：`<baseName>.model`） | `Sword.model` |
+| 模型描述 TOML | `<baseName>.<sceneN>.model.toml`（单场景：`<baseName>.model.toml`） | `Sword.scene0.model.toml` |
 
 名称会经过 `SanitizeName()` 清理（去除非法字符）。
 
@@ -309,8 +307,8 @@ asset = "FlightHelmet.image.2.BaseColor.Tex2D"
 auto_mipmaps = true
 ```
 
-`.model` 的 `MaterialTable` 直接保存每材质的确切 recipe 路径（及可选 material_data 路径与行号），
-装配端不再按名称匹配。无名/重名材质使用稳定下标生成身份；已存在的 recipe / material_data / 贴图
+`.model.toml` 的材质项保存每材质的确切 recipe 路径及可选 material_data 路径与行号；烘焙后改由
+AssetID 绑定。无名/重名材质使用稳定下标生成身份；已存在的 recipe / material_data / 贴图
 默认保留不覆盖，显式引用原文件。
 
 **2. `<baseName>.material_data.toml`** —— PBRSurface 因子块，`[[rows]]` 顺序 = glTF
@@ -345,109 +343,36 @@ normal_scale = 1.0
 }
 ```
 
-### `.json` 场景格式（调试可读）
+### `.model.toml` 作者态描述（AssetBakeTool 输入）
 
-节点变换**只有 TRS**（唯一真源，无 `matrixTable`/局部/世界矩阵）：`nodes[i].trsIndex` 指向 `trsTable`，
-**缺省（无该键）= 单位变换**；节点的 local 由该 TRS 展开、world 由父链组合（`world = 父world × local`）。
+GLTFConvert 输出可读的作者态 TOML，不直接生成运行时 `.model`。`[import]` 保存输入 `.gltf` / `.glb` 的原始路径、绝对路径兜底、`scene_index` 与关键导出参数，供未来 Re-import 工具使用。烘焙器忽略 `[import]`，不会把源场景文件作为运行时依赖。
 
-```json
-{
-  "sceneNameIndex": 0,
-  "nameTable": ["Scene", "RootNode", ...],
-  "trsTable": [{ "t": [0,0,0], "r": [1,0,0,0], "s": [1,1,1] }, ...],
-  "boundsTable": [{
-    "aabbMin": [...], "aabbMax": [...],
-    "sphere": [...],
-    "obbCenter": [...], "obbAxisX": [...], "obbAxisY": [...], "obbAxisZ": [...], "obbHalf": [...]
-  }],
-  "rootNodes": [0],
-  "nodes": [{
-    "originalIndex": 0, "nameIndex": 1,
-    "trsIndex": 0, "boundsIndex": 0,
-    "primitives": [0], "children": [1, 2]
-  }],
-  "primitives": [{ "originalIndex": 0, "geometryIndex": 0, "geometryFile": "Sword.0.geometry", "materialIndex": 0 }],
-  "materials": [{ "originalIndex": 0, "file": "Sword.Metal.0.material" }],
-  "geometries": [{ "originalIndex": 0, "file": "Sword.0.geometry" }]
-}
+模型结构以 `[[names]]`、`[[trs]]`、`[[bounds]]`、`[[nodes]]`、`[[geometries]]`、`[[materials]]`、`[[primitives]]` 记录；`file`、`recipe`、`data` 为相对 `.StaticMesh` 目录的路径。未实现的碰撞体、阴影代理、骨骼与动画能力目前只保留未来扩展位置，不输出或消费虚构数据。
+
+单场景输出 `<base>.model.toml`；多场景按索引输出 `<base>.sceneN.model.toml`。离线 `AssetBakeTool` 将其与 `.recipe.toml`、`.material_data.toml` 烘焙为运行时 GUID 二进制 `.model`、`.recipe.fb`、`.material_data.fb`。
+
+```toml
+schema = 1
+kind = "model"
+
+[import]
+source = "models/hero.glb"
+source_absolute = "E:/project/models/hero.glb"
+scene_index = 0
+
+[import.options]
+normal_format = "V2UN8"
+cluster_lod = false
+
+[model]
+name_index = 0
+bounds_index = 0
+roots = [0]
+
+[[geometries]]
+original_index = 0
+file = "hero.geometry"
 ```
-
-### `.model` 二进制格式（MDL3，显式引用且无旧格式兼容）
-
-`.model` 是模型描述合集（Prefab Descriptor），只描述场景装配和资产身份：
-- 渲染几何唯一源是同目录独立 `*.geometry`；`PrimitiveTable` 只有 `geometry_index`，
-  `GeometryTable` 是几何相对路径唯一归属。
-- 材质不使用名称回退：`MaterialTable` 显式保存 recipe 相对路径、可选 material_data
-  相对路径与行号；展示名只来自 NameTable，不参与查找。
-- 项目从 0 到 1 使用 **MDL3**，不提供 MDL2、SCN2 或内嵌几何旧格式的兼容读取路径。
-  旧 `.model` 必须使用当前 GLTFConvert 重新导出。
-
-```text
-MDL3 ModelPack
-├── ModelPackHeader   (magic='MDL3' 0x334C444D, version_major=3, version_minor=0, flags=1)
-└── ModelPayload
-    ├── TableDirectory        (type / offset / size / stride)
-    ├── 核心装配表            (Name/Node/NodePrim/NodeChild/Root/TRS/Bounds/Primitive/Material/Geometry/StringPool)
-    └── 可选描述扩展表        (ModelBoundsSummary/碰撞/阴影代理/灯光/挂点/骨骼/动画...)
-```
-
-#### 核心记录（均固定宽度，schema 以 `inc/hgl/scene/mesh/ModelPackFormat.h` / `ModelPackView.h` 为准）
-
-- `PackedPrimitive`（16B）：`original_index / geometry_index / material_index(-1=无材质) / reserved`
-- `PackedGeometry`（16B）：`original_index / file_offset / file_length / reserved`
-- `PackedMaterial`（32B）：`original_index / name_index(-1=无名) / recipe_offset / recipe_length /
-  data_offset / data_length / data_row / flags`
-- `PackedNode`（32B）：节点展示名、TRS/bounds 索引、图元区间、子节点区间
-- `StringPool` 字符串是 UTF-8 包内相对路径：以 `/` 分隔，不含 `.`/`..`、盘符、前导分隔符、
-  反斜杠或 NUL。recipe 必须以 `.recipe.toml` 结尾；data 非空时必须为
-  `*.material_data.toml/.mdb/.fb` 且 `data_row>=0`；data 为空时 `data_row==-1`。
-- 核心表全部必须存在（可为 0 行）；节点层级必须无环、单父、索引闭合；所有跨表索引和范围严格校验，
-  范围检查无 32 位溢出；table stride 必须与行宽一致；目录不得覆盖表。
-
-#### 可选描述扩展表
-
-| type | 名称 | 状态 |
-|---|---|---|
-| 20 | `ModelBoundsSummary` | 整模型局部 AABB + BoundingSphere（已导出/读取） |
-| 21 | `ShadowProxyDesc` | 预留，仅结构校验 |
-| 30 | `SimpleColliderTable` | 预留，仅结构校验 |
-| 31..34 | 多级凸包表与顶点/索引 Blob | 预留，仅结构校验 |
-| 40 / 41 | 灯光 / 命名挂点 | 预留，仅结构校验 |
-| 50..54 | 骨骼与动画 Clip/Channel/Keyframe | 预留，仅结构校验 |
-
-保留 type 12..19 视为非法；已知扩展表若存在必须布局合法；未知 type（非保留区间）跳过。
-未知版本拒绝。未支持能力只保留结构和空接口，不驱动渲染或物理。
-
-#### 材质导出与手工资产
-
-- 配方名默认 `GLTF.<base>.<sanitized-name>`；无名或重名使用稳定下标消歧。
-  `ModelExportPack` 与 `NativeMaterialExport` 共用同一命名函数，图元材质索引直接指向
-  `MaterialTable` 行；数据块行号 = glTF 原材质下标。
-- 导出时若目标 recipe / material_data / `.Tex2D` 已存在则不覆盖，包显式继续引用已有文件；
-  DamagedHelmet 手工 ORM 等人工资产得到保留。非 PBR 材质写出显式预期 recipe 路径但不伪造配方文件。
-- 装配端由 `ResolveSelfContainedModelMaterials` 按显式路径读取，不扫描目录、不按名匹配；
-  调用方显式 `recipe` / `recipe_table` 覆盖仍优先。
-
-#### 运行时加载与错误处理
-
-1. `ParseModelPack` 作为单一入口校验 header、目录、核心表、索引与扩展；失败拒绝整包并报告错误码/表/行。
-2. 几何按 `Primitive.geometry_index -> GeometryTable` 加载并按 GeometryTable 行缓存复用；
-   任一几何失败导致模型装配失败，不发布部分成功模型。
-3. 依赖图和加载计划使用同一视图生成几何、recipe、material_data 边；编译计划只读字节，
-   缺失 recipe 时不伪造计划成功，装配时分类回退。
-4. 材质资源故障局部降级为 `ErrorChecker3D` 分类棋盘格并写日志，保留 `errors` 状态：
-
-| 错误种类 | 触发 | 颜色 |
-|---|---|---|
-| `MissingMaterialSource` | recipe 缺失/无法加载/无可用来源 | 洋红 |
-| `UnknownMaterialDomain` | 领域不可解析 | 橙 |
-| `MissingTextureResource` | 必需纹理资源缺失/文件不存在 | 青 |
-| `MissingMaterialData` | material_data 缺失或解析失败 | 红 |
-| `InvalidMaterialDataRow` | 行号越界或绑定失败 | 棕 |
-| `MissingVertexNormal` / `MissingTextureUV` | 几何顶点格式缺法线/UV | 黄 / 蓝 |
-
----
-
 ## 图像处理
 
 图像导出时会对每张图像推断其主要用途（`ImageUsage`），支持的用途类别：
@@ -482,14 +407,14 @@ MDL3 ModelPack
 | `GLTF.<base>.<mat>.recipe.toml` | 引擎原生材质配方（贴图槽 → Tex2D 绑定） |
 | `<base>.material_data.toml` | PBRSurface 因子块（行序 = glTF 材质下标） |
 | `.mesh` | Mesh 与 Primitive 的组合关系，供场景节点引用 |
-| `.model` | 运行时快速加载的场景树（节点变换、包围体、Primitive 文件列表） |
-| `.json` | 调试/编辑器可读的场景数据（与 `.model` 内容等价） |
+| `.model.toml` | 可读模型描述与 Re-import 源信息，作为离线 bake 输入 |
+| `.model` | AssetBakeTool 输出的 GUID 二进制场景树，供运行时加载 |
 
 ---
 
 ## 扩展性说明
 
 - `pure::Material` 为虚基类，可派生新材质类型；配方导出在 `exporters::ExportNativeMaterials`
-  按 `PBRMaterial` 字段映射（`toJson()` 仍用于 `.mesh`/`.model` JSON 调试输出）
-- MiniPack 格式以 Entry 名称为键，新增数据流只需添加新 Entry，向后兼容
+  按 `PBRMaterial` 字段映射（`toJson()` 用于 `.mesh` JSON 输出）
+- `.geometry` 与 `.mesh` 的 MiniPack 数据仍由 GLTFConvert 导出；`.model` 只由 AssetBakeTool 生成
 - `ImageUsage` 枚举和 `BuildImageUsage()` 可扩展支持新 KHR 纹理扩展的用途分类

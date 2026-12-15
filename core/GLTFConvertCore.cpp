@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cmath>
 #include <sstream>
+#include <algorithm>
 
 #include "gltf/import/GLTFImporter.h"
 #include "gltf/GLTFModel.h"
@@ -13,6 +14,7 @@
 #include "dgf/DgfClusterCodec.h"
 #include "pure/Model.h"
 #include "TexConv.h"
+#include "export/ModelExportData.h"
 
 namespace gltf
 {
@@ -301,6 +303,41 @@ bool GLTFConvert_Process(const GLTFConvertOptions *options, char *err_buf, size_
     // Cluster DAG 构建摘要（未启用 Meshlet LOD 时列表为空）
     for (const std::string &report : lod::GetBuildReports())
         EmitLog(options, GLTF_LOG_INFO, report);
+
+    {
+        exporters::ModelImportInfo import_info;
+        import_info.source = options->input_path;
+        std::replace(import_info.source.begin(), import_info.source.end(), '\\', '/');
+        std::error_code abs_ec;
+        const std::filesystem::path abs_input = std::filesystem::absolute(inputPath, abs_ec);
+        if (!abs_ec)
+        {
+            import_info.source_absolute = abs_input.generic_string();
+        }
+        switch (options->normal_format)
+        {
+        case GLTF_NORMAL_V2HF: import_info.normal_format = "V2HF"; break;
+        case GLTF_NORMAL_V3F:  import_info.normal_format = "V3F"; break;
+        default:               import_info.normal_format = "V2UN8"; break;
+        }
+        import_info.export_images = options->export_images;
+        import_info.allow_u8_indices = options->allow_u8_indices;
+        import_info.export_tangent = options->export_tangent;
+        import_info.build_meshlets = options->build_meshlets;
+        import_info.cluster_lod = options->cluster_lod;
+        import_info.lod_max_depth = options->lod_max_depth;
+        import_info.lod_reduction = options->lod_reduction;
+        import_info.lod_error = options->lod_error;
+        import_info.lod_group_size = options->lod_group_size;
+        import_info.lod_target_triangles = options->lod_target_triangles;
+        import_info.lod_min_triangles = options->lod_min_triangles;
+        import_info.lod_strict_target = options->lod_strict_target;
+        import_info.lod_boundary_check_strict = options->lod_boundary_check_strict;
+        import_info.lod_boundary_lock_triangles = options->lod_boundary_lock_triangles;
+        import_info.dgf_enabled = options->dgf_enabled;
+        import_info.dgf_target_bits = options->dgf_target_bits;
+        exporters::SetModelImportInfo(import_info);
+    }
 
     EmitProgress(options, 0.70f, "Exporting pure model");
     EmitLog(options, GLTF_LOG_INFO, "Exporting and packing assets...");

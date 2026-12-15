@@ -36,25 +36,11 @@ namespace exporters
         return baseName + ".image." + std::to_string(imageIndex) + ext;
     }
 
-    std::string MakeTexturesJsonFileName(const std::string &baseName, const std::string &sceneName)
+    std::string MakeModelTomlFileName(const std::string &baseName, const std::string &sceneName)
     {
-        return baseName + "." + sceneName + ".textures";
-    }
-
-    std::string MakeModelJsonFileName(const std::string &baseName, const std::string &sceneName)
-    {
-        // sceneName 为空 ⇒ 单场景：`<base>.json`；多场景：`<base>.sceneN.json`。
         if (sceneName.empty())
-            return baseName + ".json";
-        return baseName + "." + sceneName + ".json";
-    }
-
-    std::string MakeModelPackFileName(const std::string &baseName, const std::string &sceneName)
-    {
-        // sceneName 为空 ⇒ 单场景：`<base>.model`；多场景：`<base>.sceneN.model`。
-        if (sceneName.empty())
-            return baseName + ".model";
-        return baseName + "." + sceneName + ".model";
+            return baseName + ".model.toml";
+        return baseName + "." + sceneName + ".model.toml";
     }
 
     std::string MakeMeshFileName(const std::string &baseName, const std::string &meshName, int32_t meshIndex, int32_t totalMeshCount /* = -1 */)
