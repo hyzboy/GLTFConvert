@@ -86,6 +86,15 @@ GLTFConvert [options] <input.gltf|.glb> [output_dir]
 | `--images-only` | 仅导出图像，跳过几何/材质/场景 |
 | `--normal-v2un8` / `--normal-v2hf` / `--normal-v3f`（或 `--normal-format=...`） | 法线导出格式（默认 `v2un8` 八面体压缩） |
 | `--with-tangent` | 计算并导出顶点切线（默认不导出） |
+| `--stats-json` | 输出 `<base>.stats.json` 转换统计（顶点/三角/Cluster/包围盒等） |
+| `--shadow-proxy` | 导出仅位置减面的 `<base>[.<idx>].shadow.geometry` 阴影代理 |
+| `--discrete-lod[=N]` | 导出传统离散 LOD `<base>[.<idx>].lodN.geometry`（默认 3 级） |
+| `--collision=none\|trimesh\|convex\|vhacd` | 导出独立 `<base>[.<idx>].collision`（MiniPack），不入 `.model` 二进制 |
+| `--with-skin` | 将 `JOINTS_0`/`WEIGHTS_0` 归一化为 `.geometry` 独立 MiniPack 块 `skin_meta`/`skin_joints`/`skin_weights` |
+| `--with-morph` | 将 glTF morph targets 导出为 `.geometry` 独立块 `morph_meta`/`morph_target_*`（Y-up→Z-up） |
+| `--with-skeleton` | 导出独立可复用 `.skeleton`（关节树、Bind Pose TRS、Z-up 逆绑定矩阵） |
+| `--with-anim` | 导出独立 `.anim`（T/R/S 与 morph weights 轨道，Z-up） |
+| `--pack-orm` | 当 occlusion 与 metallicRoughness 贴图分离时，用内置 stb_image 合成 `R=AO,G=Rough, B=Metal` 的 `<base>.ORM.<mat>.Tex2D` 并更新 recipe |
 | `--meshlet` / `--no-meshlet` | 生成 / 不生成 Meshlet（Cluster LOD 的前置条件） |
 | `--cluster-lod` / `--no-cluster-lod` | 构建分层 Cluster LOD DAG（默认关闭；关闭时 `.geometry` 输出与不启用 LOD 逐字节等价） |
 | `--dgf` / `--no-dgf` | 开启 / 关闭 AMD DGF 离线烘焙（默认关闭）。开启时 1 Cluster = 1 个 128B DGF 块，Geometry v5 `cluster_header.flags` bit0=1；离线聚簇默认收紧到 16V/16T。烘焙若会使有效三角形退化或翻转，该几何自动回退为 Standard 并输出警告 |
@@ -441,4 +450,6 @@ file = "hero.geometry"
   按 `PBRMaterial` 字段映射（`toJson()` 用于 `.mesh` JSON 输出）
 - `.geometry` 与 `.mesh` 的 MiniPack 数据仍由 GLTFConvert 导出；`.model` 只由 AssetBakeTool 生成
 - `ImageUsage` 枚举和 `BuildImageUsage()` 可扩展支持新 KHR 纹理扩展的用途分类
+- 静态路径（`--no-meshlet`）使用 `meshopt_optimizeVertexCache/Overdraw/VertexFetchRemap` 重排索引与顶点
+- 蒙皮/Morph 块与骨骼/动画/碰撞文件均为独立扩展，不改变 `.geometry` v5 既有头与 `.model` 契约；默认开关关闭时输出不变
 - **STL 使用说明**：本工具是独立发布的离线工具子模块，依赖 fastgltf/glm/nlohmann_json/meshoptimizer 等基于 C++ 标准库的第三方库，因此整体使用 STL/CRT，与 `TexConv` 同属 HGL 约束的显式豁免范围；不引入 `<hgl/...>`，也不承载引擎运行时逻辑。
