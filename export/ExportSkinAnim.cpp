@@ -28,12 +28,14 @@ namespace exporters
             uint32_t interpolation; // 0=Linear 1=Step 2=CubicSpline
             uint32_t time_count;
             uint32_t value_count;
+            uint32_t value_stride;  // floats per keyframe (CubicSpline = 3x components)
+            uint32_t target_count;  // weights path: morph targets per keyframe
         };
 
         struct AnimHeader
         {
             uint32_t magic;        // 'A','N','I','M'
-            uint32_t version;      // 1
+            uint32_t version;      // 2 (adds value_stride/target_count to channel meta)
             uint32_t channel_count;
             uint32_t reserved;
         };
@@ -99,14 +101,15 @@ namespace exporters
         {
             MiniPackBuilder builder;
             std::string err;
-            AnimHeader hdr{ 0x4D494E41u, 1u, static_cast<uint32_t>(anim.channels.size()), 0u };
+            AnimHeader hdr{ 0x4D494E41u, 2u, static_cast<uint32_t>(anim.channels.size()), 0u };
             builder.add_entry_from_buffer("AnimationHeader", &hdr, sizeof(hdr), err);
 
             for (size_t ci = 0; ci < anim.channels.size(); ++ci)
             {
                 const auto &ch = anim.channels[ci];
                 AnimChannelMeta meta{ ch.node, ch.path, ch.interpolation,
-                                      static_cast<uint32_t>(ch.times.size()), static_cast<uint32_t>(ch.values.size()) };
+                                      static_cast<uint32_t>(ch.times.size()), static_cast<uint32_t>(ch.values.size()),
+                                      ch.value_stride, ch.target_count };
                 const std::string prefix = "channel_" + std::to_string(ci);
                 builder.add_entry_from_buffer((prefix + "_meta").c_str(), &meta, sizeof(meta), err);
                 if (!ch.times.empty())

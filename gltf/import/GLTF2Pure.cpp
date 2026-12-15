@@ -83,6 +83,13 @@ namespace gltf
                 ac.interpolation = static_cast<uint32_t>(ch.interpolation);
                 ac.times = ch.times;
                 ac.values = ch.values;
+                const size_t time_count = ac.times.size();
+                const size_t per_key = time_count > 0 ? (ac.values.size() / time_count) : 0;
+                ac.value_stride = static_cast<uint32_t>(per_key);
+                if (ch.path == 3)
+                {
+                    ac.target_count = static_cast<uint32_t>(ch.interpolation == 2 ? (per_key / 3) : per_key);
+                }
                 if (ch.path == 0 || ch.path == 2) // T/S: vec3 per keyframe
                 {
                     for (size_t i = 0; i + 2 < ac.values.size(); i += 3)

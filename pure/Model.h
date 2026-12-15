@@ -31,6 +31,8 @@ namespace pure
         int32_t node = -1;
         uint32_t path = 0;          // 0=T 1=R 2=S 3=weights
         uint32_t interpolation = 0; // 0=Linear 1=Step 2=CubicSpline
+        uint32_t target_count = 0;  // Weights path: number of morph targets per keyframe
+        uint32_t value_stride = 0;  // floats per keyframe (CubicSpline = 3x components)
         std::vector<float> times;
         std::vector<float> values;
     };
