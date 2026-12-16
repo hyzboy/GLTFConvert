@@ -47,13 +47,9 @@ set_target_properties(GLTFConvertQt PROPERTIES
 )
 
 if (MSVC)
-    if(USE_STATIC_CRT)
-        set_property(TARGET GLTFConvertQt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    else()
-        # 与 vcpkg x64-windows 的动态 CRT 保持一致（原值 MultiThreadedDLL..Debug 不是合法取值，会让 configure 失败）。
-        # 注意：vcpkg 的 Qt6 只提供 Release(/MD) 运行库，GUI 建议用 RelWithDebInfo/Release 配置构建。
-        set_property(TARGET GLTFConvertQt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-    endif()
+    # 与 GLTFConvertCore 及 vcpkg x64-windows 的动态 CRT 保持一致（原值 MultiThreadedDLL..Debug 不是合法取值，会让 configure 失败）。
+    # 注意：vcpkg 的 Qt6 只提供 Release(/MD) 运行库，GUI 建议用 RelWithDebInfo/Release 配置构建。
+    set_property(TARGET GLTFConvertQt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
 
 # vcpkg applocal 只拷 bin 下的 DLL,不拷 plugins —— 平台插件自动部署

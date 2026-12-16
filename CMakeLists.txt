@@ -428,21 +428,21 @@ endif()
 # To re-enable FBX support, restore the original detection and target creation logic.
 
 if (MSVC)
+    # vcpkg 的 fastgltf/Qt 按动态 CRT 构建；若本模块跟随全局 USE_STATIC_CRT=ON 使用 /MT，
+    # 库分配的对象会由另一套堆释放（mismatched-free，崩溃于 'Loading model'）。
+    # 本工具树不参与引擎静态 CRT 发布，统一固定为动态 CRT，与 vcpkg 三元组保持一致。
     if(USE_STATIC_CRT)
-        # vcpkg 的 fastgltf 按动态 CRT 构建；静态 CRT 会让 fastgltf 分配的对象由本模块的
-        # 静态堆释放，触发 mismatched-free 崩溃（Debug 弹框、Release 静默损坏），因此直接拒绝。
-        message(FATAL_ERROR
-            "USE_STATIC_CRT=ON is not supported on MSVC: vcpkg fastgltf is built with the dynamic CRT, "
-            "so mixing runtimes causes mismatched heap free (crash after 'Loading model'). "
-            "Reconfigure with -DUSE_STATIC_CRT=OFF.")
-    else()
-        # 与 vcpkg x64-windows 三元组（动态 CRT）保持一致。
-        set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        set_property(TARGET DGFLib PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        set_property(TARGET DGFBaker PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        message(STATUS "GLTFConvert: overriding USE_STATIC_CRT=ON with dynamic CRT (/MD) to match vcpkg fastgltf")
+    endif()
+    set(GLTF_DYNAMIC_CRT "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    set_property(TARGET GLTFConvertCore PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
+    set_property(TARGET GLTFConvert PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
+    set_property(TARGET GLTFConvertClusterLodTest PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
+    set_property(TARGET meshoptimizer PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
+    set_property(TARGET DGFLib PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
+    set_property(TARGET DGFBaker PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
+    if(TARGET minipack_writer)
+        set_property(TARGET minipack_writer PROPERTY MSVC_RUNTIME_LIBRARY "${GLTF_DYNAMIC_CRT}")
     endif()
 endif()
 
