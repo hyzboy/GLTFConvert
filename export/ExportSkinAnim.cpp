@@ -49,8 +49,9 @@ namespace exporters
             return builder.build_pack(writer.get(), false, result, err);
         }
 
-        void WriteSkeleton(const pure::Model &model, const std::filesystem::path &targetDir,
-                           const pure::SkinAsset &skin, const std::string &baseName, size_t index, size_t total)
+        bool WriteSkeleton(const pure::Model &model, const std::filesystem::path &targetDir,
+                           const pure::SkinAsset &skin, const std::string &baseName, size_t index, size_t total,
+                           std::string &outName, std::string &outFile)
         {
             (void)model;
             MiniPackBuilder builder;
@@ -93,11 +94,18 @@ namespace exporters
             std::string fileName = (total == 1 && skin.name.empty()) ? baseName : (baseName + "." + name);
             fileName += ".skeleton";
             if (!WritePack(targetDir / fileName, builder))
+            {
                 std::cerr << "[Export] Failed to write skeleton: " << fileName << "\n";
+                return false;
+            }
+            outName = name;
+            outFile = fileName;
+            return true;
         }
 
-        void WriteAnimation(const std::filesystem::path &targetDir, const pure::AnimAsset &anim,
-                            const std::string &baseName, size_t index)
+        bool WriteAnimation(const std::filesystem::path &targetDir, const pure::AnimAsset &anim,
+                            const std::string &baseName, size_t index,
+                            std::string &outName, std::string &outFile)
         {
             MiniPackBuilder builder;
             std::string err;
@@ -123,21 +131,48 @@ namespace exporters
             std::string name = anim.name.empty() ? ("anim" + std::to_string(index)) : SanitizeName(anim.name);
             const std::string fileName = baseName + "." + name + ".anim";
             if (!WritePack(targetDir / fileName, builder))
+            {
                 std::cerr << "[Export] Failed to write animation: " << fileName << "\n";
+                return false;
+            }
+            outName = name;
+            outFile = fileName;
+            return true;
         }
     }
 
-    void ExportSkeletons(const pure::Model &model, const std::filesystem::path &targetDir)
+    std::vector<ExportedSkeletonRef> ExportSkeletons(const pure::Model &model, const std::filesystem::path &targetDir)
     {
+        std::vector<ExportedSkeletonRef> refs;
         const std::string baseName = model.GetBaseName();
         for (size_t i = 0; i < model.skins.size(); ++i)
-            WriteSkeleton(model, targetDir, model.skins[i], baseName, i, model.skins.size());
+        {
+            std::string name, file;
+            if (!WriteSkeleton(model, targetDir, model.skins[i], baseName, i, model.skins.size(), name, file))
+                continue;
+            ExportedSkeletonRef ref;
+            ref.name = name;
+            ref.file = file;
+            ref.skeletonRootNode = model.skins[i].skeleton_root;
+            refs.push_back(std::move(ref));
+        }
+        return refs;
     }
 
-    void ExportAnimations(const pure::Model &model, const std::filesystem::path &targetDir)
+    std::vector<ExportedAnimationRef> ExportAnimations(const pure::Model &model, const std::filesystem::path &targetDir)
     {
+        std::vector<ExportedAnimationRef> refs;
         const std::string baseName = model.GetBaseName();
         for (size_t i = 0; i < model.animations.size(); ++i)
-            WriteAnimation(targetDir, model.animations[i], baseName, i);
+        {
+            std::string name, file;
+            if (!WriteAnimation(targetDir, model.animations[i], baseName, i, name, file))
+                continue;
+            ExportedAnimationRef ref;
+            ref.name = name;
+            ref.file = file;
+            refs.push_back(std::move(ref));
+        }
+        return refs;
     }
 }

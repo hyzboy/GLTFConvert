@@ -163,9 +163,13 @@ namespace exporters
             proxyOptions.discrete_lod_levels = exportOptions.discrete_lod_levels;
             ExportProxies(sm, targetDir, proxyOptions);
             ExportCollision(sm, targetDir, exportOptions.collision_mode);
-            if (exportOptions.with_skeleton) ExportSkeletons(sm, targetDir);
-            if (exportOptions.with_anim) ExportAnimations(sm, targetDir);
         }
+        std::vector<ExportedSkeletonRef> exportedSkeletons;
+        std::vector<ExportedAnimationRef> exportedAnimations;
+        if (exportOptions.with_skeleton)
+            exportedSkeletons = ExportSkeletons(sm, targetDir);
+        if (exportOptions.with_anim)
+            exportedAnimations = ExportAnimations(sm, targetDir);
         const std::vector<std::string> collisionFiles =
             (exportOptions.collision_mode != 0) ? ListCollisionFiles(sm) : std::vector<std::string>{};
         if(!ExportMeshes(sm,targetDir)) return false;
@@ -193,6 +197,10 @@ namespace exporters
                                             : std::string();
 
                 auto data=BuildModelExportData(sm,si,baseName);
+                for (const auto &s : exportedSkeletons)
+                    data.skeletons.push_back({ s.name, s.file, s.skeletonRootNode });
+                for (const auto &a : exportedAnimations)
+                    data.animations.push_back({ a.name, a.file });
 
                 auto tomlPath=targetDir/MakeModelTomlFileName(baseName,sceneName);
                 if(!WriteModelToml(data,si,tomlPath,exportOptions.import_info,collisionFiles,sm.simple_colliders)) return false;

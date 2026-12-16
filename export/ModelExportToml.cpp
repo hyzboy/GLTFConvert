@@ -247,7 +247,22 @@ namespace exporters
             ofs << "material_index = " << (p.materialIndex.has_value() ? p.materialIndex.value() : -1) << "\n\n";
         }
 
-        ofs << "# Reserved extension sections (not emitted yet): collision / shadow / skeleton / animation.\n";
+        for (const auto &s : data.skeletons)
+        {
+            ofs << "[[skeletons]]\n";
+            ofs << "name = \"" << EscapeString(s.name) << "\"\n";
+            ofs << "skeleton_root = " << s.skeletonRootNode << "\n";
+            ofs << "file = \"" << EscapeString(s.file) << "\"\n\n";
+        }
+
+        for (const auto &a : data.animations)
+        {
+            ofs << "[[animations]]\n";
+            ofs << "name = \"" << EscapeString(a.name) << "\"\n";
+            ofs << "file = \"" << EscapeString(a.file) << "\"\n\n";
+        }
+
+        ofs << "# Reserved extension sections (not emitted yet): collision / shadow.\n";
         return ofs.good();
     }
 }

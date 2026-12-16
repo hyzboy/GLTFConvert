@@ -48,6 +48,19 @@ namespace exporters
         std::string file;
     };
 
+    struct ModelSkeletonRefExport
+    {
+        std::string name;
+        std::string file;
+        int32_t skeletonRootNode { -1 };
+    };
+
+    struct ModelAnimationRefExport
+    {
+        std::string name;
+        std::string file;
+    };
+
     struct ModelExportData
     {
         std::vector<std::string> nameTable;
@@ -63,6 +76,8 @@ namespace exporters
         std::vector<ModelPrimitiveExport> primitives;  // formerly subMeshes
         std::vector<ModelMaterialExport>  materials;
         std::vector<ModelGeometryExport>  geometries;
+        std::vector<ModelSkeletonRefExport> skeletons;
+        std::vector<ModelAnimationRefExport> animations;
     };
 
     /// [import] 元数据：原始 glTF/GLB 来源与关键导出参数，供未来 Re-import 使用。
