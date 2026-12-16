@@ -10,6 +10,7 @@
 #include "meshoptimizer.h"
 #include "common/GeometryAttribute.h"
 #include "common/VkFormat.h"
+#include "pure/Geometry.h"
 #include "lod/clusterlod.h"
 #include "lod/ClusterLodOracle.h"
 #include "lod/ClusterLodValidate.h"
@@ -233,6 +234,61 @@ namespace lod
                 }
             }
             stats.attr_components = components;
+        }
+
+        // 蒙皮接缝判据：相邻源顶点若主关节不同（或权重发生显著变化），
+        // 简化不能跨过该边合并，否则粗层蒙皮权重会产生可见跳变/塌陷。
+        static bool SkinEdgeIsSeam(const pure::SkinStream& skin, uint32_t a, uint32_t b)
+        {
+            const size_t ia = size_t(a) * 4u;
+            const size_t ib = size_t(b) * 4u;
+            if (ia + 4u > skin.weights.size() || ib + 4u > skin.weights.size()
+                || ia + 4u > skin.joints.size() || ib + 4u > skin.joints.size())
+                return false;
+
+            float wa[4];
+            float wb[4];
+            float sum_a = 0.f;
+            float sum_b = 0.f;
+            for (int k = 0; k < 4; ++k)
+            {
+                wa[k] = std::max(0.f, skin.weights[ia + size_t(k)]);
+                wb[k] = std::max(0.f, skin.weights[ib + size_t(k)]);
+                sum_a += wa[k];
+                sum_b += wb[k];
+            }
+            const float inv_a = sum_a > 1e-8f ? 1.f / sum_a : 0.f;
+            const float inv_b = sum_b > 1e-8f ? 1.f / sum_b : 0.f;
+
+            int dominant_a = -1;
+            int dominant_b = -1;
+            float best_a = 0.f;
+            float best_b = 0.f;
+            float diff = 0.f;
+            for (int k = 0; k < 4; ++k)
+            {
+                wa[k] *= inv_a;
+                wb[k] *= inv_b;
+                if (wa[k] > best_a)
+                {
+                    best_a = wa[k];
+                    dominant_a = skin.joints[ia + size_t(k)];
+                }
+                if (wb[k] > best_b)
+                {
+                    best_b = wb[k];
+                    dominant_b = skin.joints[ib + size_t(k)];
+                }
+                diff += std::fabs(wa[k] - wb[k]);
+            }
+
+            if (best_a <= 1e-4f && best_b <= 1e-4f)
+                return false;
+            if (best_a <= 1e-4f || best_b <= 1e-4f)
+                return true;
+            if (dominant_a != dominant_b)
+                return true;
+            return diff > 0.35f;
         }
 
         static void Fail(BuildState& st, const char* message)
@@ -925,7 +981,8 @@ namespace lod
         const uint32_t* indices, uint32_t triangle_count,
         const std::vector<GeometryAttribute>* attributes,
         const pure::ClusterLodParams& params,
-        pure::MeshletData& md, ClusterLodStats& stats, std::string& error)
+        pure::MeshletData& md, ClusterLodStats& stats, std::string& error,
+        const pure::SkinStream* skin)
     {
         error.clear();
         stats = ClusterLodStats{};
@@ -933,6 +990,14 @@ namespace lod
         if (!params.enabled)
         {
             error = "BuildClusterDag requires enabled params";
+            return false;
+        }
+        if (skin && (skin->vertex_count != vertex_count
+            || skin->joints_per_vertex != 4
+            || skin->joints.size() < size_t(vertex_count) * 4u
+            || skin->weights.size() < size_t(vertex_count) * 4u))
+        {
+            error = "invalid skin stream for cluster LOD";
             return false;
         }
         if (!positions || vertex_count == 0 || !indices || triangle_count == 0
@@ -1195,6 +1260,38 @@ namespace lod
                         vertex_lock[st.position_remap[v]] |= vertex_lock[v];
                 for (uint32_t v = 0; v < vertex_count; ++v)
                     vertex_lock[v] |= vertex_lock[st.position_remap[v]];
+            }
+
+            // 蒙皮感知粗层保护：与关节/权重边界相邻的三角形整三角锁定。
+            // 与边界锁同一口径：只锁边端点不足以阻止第三角点被折叠带走三角形，
+            // 故整三角锁死；同一位置等价类必须同步锁定（meshoptimizer 硬要求）。
+            if (skin)
+            {
+                bool has_skin_seam = false;
+                for (size_t t = 0; t + 2 < index_total; t += 3)
+                {
+                    const uint32_t a = indices[t];
+                    const uint32_t b = indices[t + 1];
+                    const uint32_t c = indices[t + 2];
+                    if (a >= vertex_count || b >= vertex_count || c >= vertex_count)
+                        continue;
+                    if (!SkinEdgeIsSeam(*skin, a, b)
+                        && !SkinEdgeIsSeam(*skin, b, c)
+                        && !SkinEdgeIsSeam(*skin, c, a))
+                        continue;
+                    vertex_lock[a] |= meshopt_SimplifyVertex_Lock;
+                    vertex_lock[b] |= meshopt_SimplifyVertex_Lock;
+                    vertex_lock[c] |= meshopt_SimplifyVertex_Lock;
+                    has_skin_seam = true;
+                }
+                if (has_skin_seam)
+                {
+                    for (uint32_t v = 0; v < vertex_count; ++v)
+                        if (vertex_lock[v])
+                            vertex_lock[st.position_remap[v]] |= vertex_lock[v];
+                    for (uint32_t v = 0; v < vertex_count; ++v)
+                        vertex_lock[v] |= vertex_lock[st.position_remap[v]];
+                }
             }
 
             for (size_t v = 0; v < vertex_lock.size(); ++v)

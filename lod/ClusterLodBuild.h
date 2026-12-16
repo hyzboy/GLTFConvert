@@ -7,6 +7,7 @@
 #include "pure/Meshlet.h"
 
 struct GeometryAttribute; // common/GeometryAttribute.h（全局命名空间）
+namespace pure { struct SkinStream; }
 
 // Cluster DAG 离线构建（阶段 B）。
 // 语义、配置与校验规则冻结于 doc/meshlet-lod-build-contract.md；改动必须同步该文档。
@@ -49,12 +50,15 @@ namespace lod
     // indices: triangle_count*3 个 u32（已展开为 Triangles）。
     // attributes 可为空；非空时取 NORMAL*/TANGENT*/TEXCOORD*/COLOR* 解码为交错 float 参与误差度量。
     // 建议传入量化后的导出属性（pure::Geometry::attributes），使误差度量与最终渲染数据一致。
+    // skin 可为空；非空时校验 4 骨骼/顶点布局，并将主关节切换或权重突变的蒙皮接缝三角形锁定，
+    // 防止简化跨骨骼边界合并导致粗层权重跳变/塌陷。
     // 失败返回 false 并写入 error，md/stats 内容未定义。
     bool BuildClusterDag(const float* positions, uint32_t vertex_count, uint32_t position_stride,
         const uint32_t* indices, uint32_t triangle_count,
         const std::vector<GeometryAttribute>* attributes,
         const pure::ClusterLodParams& params,
-        pure::MeshletData& md, ClusterLodStats& stats, std::string& error);
+        pure::MeshletData& md, ClusterLodStats& stats, std::string& error,
+        const pure::SkinStream* skin = nullptr);
 
     // LOD 关闭时的合成 DAG：每个已有 cluster 自成一个 depth-0 terminal group（行为与旧版一致）。
     // 要求 md.descriptors / md.bounds 已由 meshlet 构建流程填好且同序。
