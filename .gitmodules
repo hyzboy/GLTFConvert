@@ -4,3 +4,6 @@
 [submodule "draco"]
 	path = draco
 	url = https://github.com/google/draco.git
+[submodule "CoACD"]
+	path = CoACD
+	url = https://github.com/SarahWeiii/CoACD.git
