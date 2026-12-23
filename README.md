@@ -15,7 +15,7 @@
 | CMake 最低版本 | 3.16 |
 | C++ 标准 | C++20 |
 | 构建模式 | MSVC AVX2 + OpenMP(llvm)，支持 Release `/O2 /Oi /Ot` |
-| CRT | 默认动态 CRT（`USE_STATIC_CRT=OFF`，MSVC `/MD`）；MSVC 下显式 `USE_STATIC_CRT=ON` 会直接 `FATAL_ERROR`，避免与 vcpkg 动态 CRT 的 fastgltf 产生堆不匹配崩溃 |
+| CRT | 固定动态 CRT（MSVC `/MD`）；本工具树不参与引擎静态 CRT 发布，MSVC 下即使传入 `USE_STATIC_CRT=ON` 也会被 CMake 覆盖为动态 CRT 并给出提示，避免与 vcpkg 动态 CRT 的 fastgltf 产生堆不匹配崩溃 |
 
 ### 构建目标
 
