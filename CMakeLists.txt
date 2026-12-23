@@ -243,8 +243,7 @@ set(EXPORT_FILES
     export/ExportProxies.h
     export/ExportCollision.cpp
     export/ExportCollision.h
-    export/CollisionPluginLoader.cpp
-    export/CollisionPluginLoader.h
+    collision/CollisionPluginBridge.h
     export/ExportSkinAnim.cpp
     export/ExportSkinAnim.h
     export/ExportPureModel.cpp
@@ -344,9 +343,20 @@ target_link_libraries(GLTFConvertCore PRIVATE
     meshoptimizer
     minipack_writer
     DGFBaker
+    GLTFConvertCollisionBridge
 )
 
-# ── 碰撞凸包分解插件（独立编译的 DLL，运行时由 GLTFConvertCore 按目录扫描加载）──
+# CMCore may use a different CRT from fastgltf. Keep its ownership inside this
+# bridge and exchange only borrowed C data with the converter and plugin.
+add_library(GLTFConvertCollisionBridge SHARED collision/CollisionPluginBridge.cpp)
+target_include_directories(GLTFConvertCollisionBridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(GLTFConvertCollisionBridge PRIVATE GLTF_COLLISION_BRIDGE_EXPORTS NOMINMAX)
+target_link_libraries(GLTFConvertCollisionBridge PRIVATE CMCore)
+if(MSVC AND USE_STATIC_CRT)
+    set_property(TARGET GLTFConvertCollisionBridge PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# ── CMCore Collision plugin ──
 set(COLLISION_PLUGIN_VHACD_TARGET GLTFConvertCollisionVHACD)
 add_library(GLTFConvertCollisionVHACD SHARED
     collision/CollisionPluginApi.h
@@ -357,12 +367,12 @@ target_include_directories(GLTFConvertCollisionVHACD PRIVATE
 )
 target_compile_definitions(GLTFConvertCollisionVHACD PRIVATE NOMINMAX)
 set_target_properties(GLTFConvertCollisionVHACD PROPERTIES
-    OUTPUT_NAME "GLTFConvertCollisionVHACD"
-    PREFIX ""
+    OUTPUT_NAME "CMP.Collision.VHACD"
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     FOLDER "${GLTFCONVERT_FOLDER}"
 )
+target_link_libraries(GLTFConvertCollisionVHACD PRIVATE CMCoreType)
 if (MSVC)
     set_property(TARGET GLTFConvertCollisionVHACD PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
@@ -374,6 +384,9 @@ add_dependencies(GLTFConvert GLTFConvertCollisionVHACD)
 add_custom_command(TARGET GLTFConvert POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:GLTFConvertCollisionVHACD>"
+            "$<TARGET_FILE_DIR:GLTFConvert>/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:GLTFConvertCollisionBridge>"
             "$<TARGET_FILE_DIR:GLTFConvert>/"
     COMMENT "Deploy collision decomposer plugin next to GLTFConvert"
 )
@@ -424,6 +437,12 @@ set_target_properties(GLTFConvertClusterLodCheck PROPERTIES FOLDER "CM/Tools/Mod
 find_package(Python3 COMPONENTS Interpreter QUIET)
 
 if(Python3_Interpreter_FOUND)
+    add_custom_target(GLTFConvertCollisionPluginCheck
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check/verify_collision_plugin.py"
+                --bridge "$<TARGET_FILE:GLTFConvertCollisionBridge>"
+                --plugin-dir "$<TARGET_FILE_DIR:GLTFConvertCollisionVHACD>"
+        DEPENDS GLTFConvertCollisionBridge GLTFConvertCollisionVHACD
+        VERBATIM)
     add_custom_target(GLTFConvertMeshletCheck
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check/verify_meshlets.py"
                 --exe "$<TARGET_FILE:GLTFConvert>"

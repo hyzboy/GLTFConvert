@@ -19,5 +19,5 @@ namespace exporters
     // Relative file names (no directory) of .collision files produced for a model.
     std::vector<std::string> ListCollisionFiles(const pure::Model &model);
 
-    void ExportCollision(const pure::Model &model, const std::filesystem::path &targetDir, int mode);
+    bool ExportCollision(const pure::Model &model, const std::filesystem::path &targetDir, int mode);
 }

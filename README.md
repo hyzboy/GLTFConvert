@@ -15,7 +15,7 @@
 | CMake 最低版本 | 3.16 |
 | C++ 标准 | C++20 |
 | 构建模式 | MSVC AVX2 + OpenMP(llvm)，支持 Release `/O2 /Oi /Ot` |
-| CRT | 固定动态 CRT（MSVC `/MD`）；本工具树不参与引擎静态 CRT 发布，MSVC 下即使传入 `USE_STATIC_CRT=ON` 也会被 CMake 覆盖为动态 CRT 并给出提示，避免与 vcpkg 动态 CRT 的 fastgltf 产生堆不匹配崩溃 |
+| CRT | 转换核心和 VHACD 插件使用动态 CRT（MSVC `/MD`）；桥接库与 CMCore 的 CRT 一致，双方仅交换借用的 C 数据 |
 
 ### 构建目标
 
@@ -23,7 +23,8 @@
 GLTFConvert/
 ├── GLTFConvertCore (SHARED DLL) — Pure Model 数据模型 + 导入/转换/LOD/DGF/导出管线
 │   └── PureModel (ALIAS)        — GLTFConvertCore 的别名目标
-├── GLTFConvertCollisionVHACD (SHARED DLL) — VHACD 凸包分解插件（运行时按目录扫描加载，Core 不链接它）
+├── GLTFConvertCollisionBridge (SHARED) — CMCore 插件管理桥接库，隔离运行库
+├── GLTFConvertCollisionVHACD (SHARED) — CMCore 的 Collision.VHACD 插件
 ├── GLTFConvert     (CLI)        — 命令行入口（cli/main.cpp）
 ├── GLTFConvertQt   (GUI, 可选)  — Qt6 Widgets 外壳（gui/，需 Qt6 >= 6.5）
 ├── GLTFConvertClusterLodTest    — Cluster DAG 手工用例单元测试（EXCLUDE_FROM_ALL）
@@ -40,6 +41,7 @@ GLTFConvert/
 | `nlohmann_json` | JSON 序列化/反序列化（vcpkg） |
 | `Vulkan SDK` | VkFormat 枚举（顶点属性格式） |
 | `MiniPack`（`minipack_writer`） | 二进制打包格式写入器（同仓 `src/Tools/MiniPack`） |
+| `CMCore` / `CMCoreType` | 碰撞插件加载与接口协议 |
 | `meshoptimizer` | Meshlet 构建、简化与 Cluster LOD（子模块） |
 | `DGF-SDK`（`3rdpty/DGF-SDK`） | AMD DGF 块离线烘焙（DGFLib + DGFBaker） |
 | `Qt6`（可选） | GUI 外壳（vcpkg `qtbase`） |
@@ -90,7 +92,7 @@ GLTFConvert [options] <input.gltf|.glb> [output_dir]
 | `--stats-json` | 输出 `<base>.stats.json` 转换统计（顶点/三角/Cluster/包围盒等） |
 | `--shadow-proxy` | 导出仅位置减面的 `<base>[.<idx>].shadow.geometry` 阴影代理 |
 | `--discrete-lod[=N]` | 导出传统离散 LOD `<base>[.<idx>].lodN.geometry`（默认 3 级） |
-| `--collision=none\|trimesh\|convex\|vhacd` | 导出独立 `<base>[.<idx>].collision`（MiniPack v2，含 `CollisionHulls` 每凸包区间；确定性单线程），并在 `.model.toml` 记录 `[collision]` 引用。`convex`/`vhacd` 需要同目录存在独立编译的插件 `GLTFConvertCollisionVHACD.dll`（或通过环境变量 `GLTFCONVERT_COLLISION_PLUGIN_DIR` 指定插件目录），插件缺失时报错并跳过该几何体。`UBX_`/`USP_`/`UCP_` 前缀节点自动提取为 `.model.toml` `[[collision_primitives]]`（Box/Sphere/Capsule）且不渲染 |
+| `--collision=none\|trimesh\|convex\|vhacd` | 导出独立 `<base>[.<idx>].collision`（MiniPack v2，含 `CollisionHulls` 每凸包区间），并在 `.model.toml` 记录 `[collision]` 引用。`convex`/`vhacd` 需要 CMCore 插件 `CMP.Collision.VHACD.dll`（Windows）或 `libCMP.Collision.VHACD.so`（Linux），可通过 `GLTFCONVERT_COLLISION_PLUGIN_DIR` 指定目录；加载或导出失败会中止转换。`UBX_`/`USP_`/`UCP_` 前缀节点自动提取为 `[[collision_primitives]]` 且不渲染 |
 | `--with-skin` | 将 `JOINTS_0`/`WEIGHTS_0` 归一化为 `.geometry` 独立 MiniPack 块 `skin_meta`/`skin_joints`/`skin_weights` |
 | `--with-morph` | 将 glTF morph targets 导出为 `.geometry` 独立块 `morph_meta`/`morph_target_*`（Y-up→Z-up） |
 | `--with-skeleton` | 导出独立可复用 `.skeleton`（关节树、Bind Pose TRS、Z-up 逆绑定矩阵） |
@@ -453,4 +455,4 @@ file = "hero.geometry"
 - `ImageUsage` 枚举和 `BuildImageUsage()` 可扩展支持新 KHR 纹理扩展的用途分类
 - 静态路径（`--no-meshlet`）使用 `meshopt_optimizeVertexCache/Overdraw/VertexFetchRemap` 重排索引与顶点
 - 蒙皮/Morph 块与骨骼/动画/碰撞文件均为独立扩展，不改变 `.geometry` v5 既有头与 `.model` 契约；默认开关关闭时输出不变
-- **STL 使用说明**：本工具是独立发布的离线工具子模块，依赖 fastgltf/glm/nlohmann_json/meshoptimizer 等基于 C++ 标准库的第三方库，因此整体使用 STL/CRT，与 `TexConv` 同属 HGL 约束的显式豁免范围；不引入 `<hgl/...>`，也不承载引擎运行时逻辑。
+- 碰撞插件使用 CMCore 的 `InitPlugIn` 和版本化 `GetInterface`；插件结果由插件自身释放，不跨 CRT 转移所有权。

@@ -1,4 +1,6 @@
 #include "CollisionPluginApi.h"
+#include <hgl/plugin/PlugInInterface.h>
+#include <hgl/platform/Platform.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -153,9 +155,27 @@ namespace
         DecomposeConvex,
         FreeResult
     };
+
+    hgl::uint32 PluginVersion() { return GLTFCONV_COLLISION_ABI_VERSION; }
+
+    u16char *GetIntro()
+    {
+        static u16char intro[] = U16_TEXT("VHACD collision decomposition");
+        return intro;
+    }
+
+    bool GetInterface(hgl::uint32 version, void *data)
+    {
+        if (version != GLTFCONV_COLLISION_ABI_VERSION || !data)
+            return false;
+        *static_cast<const GLTFConvertCollisionProvider **>(data) = &g_provider;
+        return true;
+    }
+
+    hgl::PlugInInterface pluginInterface = { nullptr, PluginVersion, GetIntro, GetInterface, nullptr };
 }
 
-extern "C" GLTFCONV_COLLISION_EXPORT const GLTFConvertCollisionProvider *GLTFConvert_GetCollisionProvider(void)
+HGL_PLUGIN_FUNC hgl::PlugInInterface *InitPlugIn()
 {
-    return &g_provider;
+    return &pluginInterface;
 }

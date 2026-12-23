@@ -1,10 +1,9 @@
 #pragma once
 // 碰撞凸包分解插件 ABI。
 //
-// 每个后端 DLL(如 GLTFConvertCollisionVHACD.dll)导出唯一入口:
-//     const GLTFConvertCollisionProvider *GLTFConvert_GetCollisionProvider(void);
-// GLTFConvertCore 在运行时按 "GLTFConvertCollision*.dll" 扫描自身/可执行文件
-// 所在目录并加载,不做链接期依赖。
+// 后端通过 CMCore 插件协议 InitPlugIn 和 GetInterface 公开此接口。
+// 类目为 Collision，VHACD 的名称为 VHACD；GetInterface 的 data
+// 指向 const GLTFConvertCollisionProvider *，版本为下方 ABI_VERSION。
 //
 // ABI 规则:
 //   * 全 C ABI;插件与宿主不交换 CRT 堆所有权。
@@ -59,14 +58,6 @@ typedef struct GLTFConvertCollisionProvider
 
     void (*FreeResult)(GLTFConvertConvexDecomposeResult *result);
 } GLTFConvertCollisionProvider;
-
-#if defined(_WIN32)
-    #define GLTFCONV_COLLISION_EXPORT __declspec(dllexport)
-#else
-    #define GLTFCONV_COLLISION_EXPORT __attribute__((visibility("default")))
-#endif
-
-typedef const GLTFConvertCollisionProvider *(*GLTFConvertGetCollisionProviderFn)(void);
 
 #ifdef __cplusplus
 }

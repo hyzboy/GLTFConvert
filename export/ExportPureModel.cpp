@@ -163,7 +163,7 @@ namespace exporters
             proxyOptions.discrete_lod = exportOptions.discrete_lod;
             proxyOptions.discrete_lod_levels = exportOptions.discrete_lod_levels;
             ExportProxies(sm, targetDir, proxyOptions);
-            ExportCollision(sm, targetDir, exportOptions.collision_mode);
+            if (!ExportCollision(sm, targetDir, exportOptions.collision_mode)) return false;
         }
         std::vector<ExportedSkeletonRef> exportedSkeletons;
         std::vector<ExportedAnimationRef> exportedAnimations;

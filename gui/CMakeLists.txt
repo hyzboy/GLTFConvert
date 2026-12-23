@@ -48,6 +48,9 @@ if(TARGET GLTFConvertCollisionVHACD)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:GLTFConvertCollisionVHACD>"
                 "$<TARGET_FILE_DIR:GLTFConvertQt>/"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:GLTFConvertCollisionBridge>"
+                "$<TARGET_FILE_DIR:GLTFConvertQt>/"
         COMMENT "Deploy collision decomposer plugin next to GLTFConvertQt"
     )
 endif()
