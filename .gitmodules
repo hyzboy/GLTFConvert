@@ -1,3 +1,6 @@
 [submodule "meshoptimizer"]
 	path = meshoptimizer
 	url = https://github.com/zeux/meshoptimizer.git
+[submodule "draco"]
+	path = draco
+	url = https://github.com/google/draco.git
