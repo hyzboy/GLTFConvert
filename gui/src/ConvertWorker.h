@@ -22,6 +22,20 @@ struct UIConvertOptions
     bool images_only = false;
     QString custom_config_file;
 
+    // 导出扩展（与 CLI 参数一一对应）
+    bool stats_json = false;
+    bool shadow_proxy = false;
+    bool discrete_lod = false;
+    int discrete_lod_levels = 3;
+    int collision_mode = 0;     // 0=none 1=trimesh 2=convex 3=vhacd
+    bool pack_orm = false;
+    bool with_skin = false;
+    bool with_morph = false;
+    bool with_skeleton = false;
+    bool with_anim = false;
+    bool dgf_enabled = false;
+    int dgf_target_bits = 12;
+
     // Cluster LOD（默认关闭）
     bool cluster_lod = false;
     int lod_max_depth = pure::kLodDepthLeafOnly;    // 0 = 仅叶；-1 = 不限；>=1 = 深度上限

@@ -163,6 +163,57 @@ void MainWindow::SetupUI()
 
     rightLayout->addWidget(paramsGroup);
 
+    // 导出扩展分组（与 CLI 的导出开关一一对应）
+    auto *extGroup = new QGroupBox(QStringLiteral("导出扩展"), rightPanel);
+    auto *extLayout = new QGridLayout(extGroup);
+
+    m_chkStatsJson = new QCheckBox(QStringLiteral("输出 stats.json 统计报告 (--stats-json)"), extGroup);
+    extLayout->addWidget(m_chkStatsJson, 0, 0, 1, 2);
+
+    m_chkShadowProxy = new QCheckBox(QStringLiteral("导出阴影代理 (--shadow-proxy)"), extGroup);
+    extLayout->addWidget(m_chkShadowProxy, 1, 0, 1, 2);
+
+    m_chkDiscreteLod = new QCheckBox(QStringLiteral("导出传统离散 LOD (--discrete-lod)"), extGroup);
+    extLayout->addWidget(m_chkDiscreteLod, 2, 0);
+    m_spinDiscreteLodLevels = new QSpinBox(extGroup);
+    m_spinDiscreteLodLevels->setRange(1, 8);
+    m_spinDiscreteLodLevels->setValue(3);
+    m_spinDiscreteLodLevels->setToolTip(QStringLiteral("离散 LOD 级数，1..8（默认 3）"));
+    extLayout->addWidget(m_spinDiscreteLodLevels, 2, 1);
+
+    extLayout->addWidget(new QLabel(QStringLiteral("碰撞体导出 (--collision):"), extGroup), 3, 0);
+    m_comboCollision = new QComboBox(extGroup);
+    m_comboCollision->addItem(QStringLiteral("不导出 (none)"), 0);
+    m_comboCollision->addItem(QStringLiteral("三角网格 (trimesh)"), 1);
+    m_comboCollision->addItem(QStringLiteral("凸包 (convex)"), 2);
+    m_comboCollision->addItem(QStringLiteral("VHACD (vhacd)"), 3);
+    extLayout->addWidget(m_comboCollision, 3, 1);
+
+    m_chkPackOrm = new QCheckBox(QStringLiteral("自动合并 ORM 贴图 (--pack-orm)"), extGroup);
+    extLayout->addWidget(m_chkPackOrm, 4, 0, 1, 2);
+
+    m_chkWithSkin = new QCheckBox(QStringLiteral("导出蒙皮流 (--with-skin)"), extGroup);
+    extLayout->addWidget(m_chkWithSkin, 5, 0, 1, 2);
+
+    m_chkWithMorph = new QCheckBox(QStringLiteral("导出 Morph Target (--with-morph)"), extGroup);
+    extLayout->addWidget(m_chkWithMorph, 6, 0, 1, 2);
+
+    m_chkWithSkeleton = new QCheckBox(QStringLiteral("导出骨骼文件 (--with-skeleton)"), extGroup);
+    extLayout->addWidget(m_chkWithSkeleton, 7, 0, 1, 2);
+
+    m_chkWithAnim = new QCheckBox(QStringLiteral("导出动画文件 (--with-anim)"), extGroup);
+    extLayout->addWidget(m_chkWithAnim, 8, 0, 1, 2);
+
+    m_chkDgf = new QCheckBox(QStringLiteral("DGF 离线烘焙 (--dgf，需启用 Meshlet)"), extGroup);
+    extLayout->addWidget(m_chkDgf, 9, 0);
+    m_spinDgfBits = new QSpinBox(extGroup);
+    m_spinDgfBits->setRange(10, 16);
+    m_spinDgfBits->setValue(12);
+    m_spinDgfBits->setToolTip(QStringLiteral("DGF 顶点量化目标位宽，10..16（默认 12）"));
+    extLayout->addWidget(m_spinDgfBits, 9, 1);
+
+    rightLayout->addWidget(extGroup);
+
     // Cluster LOD 分组（默认关闭；关闭时输出与不启用 LOD 的 v2 文件逐字节等价）
     auto *lodGroup = new QGroupBox(QStringLiteral("Cluster LOD (分层 Meshlet DAG)"), rightPanel);
     auto *lodLayout = new QGridLayout(lodGroup);
@@ -350,9 +401,20 @@ void MainWindow::SetupConnections()
             m_chkClusterLod->setChecked(false);
             AppendLog(GLTF_LOG_WARN, QStringLiteral("已关闭 Meshlet：Cluster LOD 随之关闭"));
         }
+        if (!on && m_chkDgf->isChecked())
+        {
+            m_chkDgf->setChecked(false);
+            AppendLog(GLTF_LOG_WARN, QStringLiteral("已关闭 Meshlet：DGF 烘焙随之关闭"));
+        }
         UpdateLodControlsEnabled();
     });
     connect(m_chkClusterLod, &QCheckBox::toggled, this, [this](bool) {
+        UpdateLodControlsEnabled();
+    });
+    connect(m_chkDiscreteLod, &QCheckBox::toggled, this, [this](bool) {
+        UpdateLodControlsEnabled();
+    });
+    connect(m_chkDgf, &QCheckBox::toggled, this, [this](bool) {
         UpdateLodControlsEnabled();
     });
     connect(m_chkLodUnlimitedDepth, &QCheckBox::toggled, this, [this](bool) {
@@ -599,6 +661,20 @@ void MainWindow::UpdateLodControlsEnabled()
     m_chkLodStrictTarget->setEnabled(on);
     m_chkLodBoundaryWarn->setEnabled(on);
     m_chkLodLockTriangles->setEnabled(on);
+
+    const bool geometryUsable = m_baseControlsEnabled && !m_chkImagesOnly->isChecked();
+    m_chkStatsJson->setEnabled(geometryUsable);
+    m_chkShadowProxy->setEnabled(geometryUsable);
+    m_chkDiscreteLod->setEnabled(geometryUsable);
+    m_spinDiscreteLodLevels->setEnabled(geometryUsable && m_chkDiscreteLod->isChecked());
+    m_comboCollision->setEnabled(geometryUsable);
+    m_chkPackOrm->setEnabled(m_baseControlsEnabled);
+    m_chkWithSkin->setEnabled(geometryUsable);
+    m_chkWithMorph->setEnabled(geometryUsable);
+    m_chkWithSkeleton->setEnabled(geometryUsable);
+    m_chkWithAnim->setEnabled(geometryUsable);
+    m_chkDgf->setEnabled(usable);
+    m_spinDgfBits->setEnabled(usable && m_chkDgf->isChecked());
 }
 
 void MainWindow::AppendLog(int level, const QString &msg)
@@ -687,6 +763,25 @@ void MainWindow::OnStartConvert()
         return;
     }
 
+    if (m_chkDgf->isChecked() && (!options.make_meshlet || options.images_only))
+    {
+        AppendLog(GLTF_LOG_ERROR, QStringLiteral("DGF 烘焙需要生成 Meshlet 且不能在「仅转换纹理」模式下使用，请先取消勾选 DGF"));
+        m_lblStatus->setText(QStringLiteral("参数冲突：DGF 与当前 Meshlet/仅纹理设置不兼容"));
+        return;
+    }
+
+    options.stats_json = m_chkStatsJson->isChecked();
+    options.shadow_proxy = m_chkShadowProxy->isChecked();
+    options.discrete_lod = m_chkDiscreteLod->isChecked();
+    options.discrete_lod_levels = m_spinDiscreteLodLevels->value();
+    options.collision_mode = m_comboCollision->currentData().toInt();
+    options.pack_orm = m_chkPackOrm->isChecked();
+    options.with_skin = m_chkWithSkin->isChecked();
+    options.with_morph = m_chkWithMorph->isChecked();
+    options.with_skeleton = m_chkWithSkeleton->isChecked();
+    options.with_anim = m_chkWithAnim->isChecked();
+    options.dgf_enabled = m_chkDgf->isChecked();
+    options.dgf_target_bits = m_spinDgfBits->value();
     options.cluster_lod = m_chkClusterLod->isChecked();
     options.lod_max_depth = m_chkLodUnlimitedDepth->isChecked()
         ? pure::kLodDepthUnlimited

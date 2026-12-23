@@ -78,6 +78,18 @@ private:
     QCheckBox *m_chkWithTangent = nullptr;
     QCheckBox *m_chkExportImages = nullptr;
     QCheckBox *m_chkImagesOnly = nullptr;
+    QCheckBox *m_chkStatsJson = nullptr;
+    QCheckBox *m_chkShadowProxy = nullptr;
+    QCheckBox *m_chkDiscreteLod = nullptr;
+    QSpinBox *m_spinDiscreteLodLevels = nullptr;
+    QComboBox *m_comboCollision = nullptr;
+    QCheckBox *m_chkPackOrm = nullptr;
+    QCheckBox *m_chkWithSkin = nullptr;
+    QCheckBox *m_chkWithMorph = nullptr;
+    QCheckBox *m_chkWithSkeleton = nullptr;
+    QCheckBox *m_chkWithAnim = nullptr;
+    QCheckBox *m_chkDgf = nullptr;
+    QSpinBox *m_spinDgfBits = nullptr;
 
     // Cluster LOD
     QCheckBox *m_chkClusterLod = nullptr;
