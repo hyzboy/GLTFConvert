@@ -328,6 +328,7 @@ target_include_directories(GLTFConvertCore PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/meshoptimizer/src"
     "${GLTF_GLM_INCLUDE_DIR}"
+    "$<TARGET_PROPERTY:CMCore,INTERFACE_INCLUDE_DIRECTORIES>"
 )
 
 if (MINIPACK_WRITER)
@@ -441,7 +442,8 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check/verify_collision_plugin.py"
                 --bridge "$<TARGET_FILE:GLTFConvertCollisionBridge>"
                 --plugin-dir "$<TARGET_FILE_DIR:GLTFConvertCollisionVHACD>"
-        DEPENDS GLTFConvertCollisionBridge GLTFConvertCollisionVHACD
+                --core "$<TARGET_FILE:GLTFConvertCore>"
+        DEPENDS GLTFConvertCore GLTFConvertCollisionBridge GLTFConvertCollisionVHACD
         VERBATIM)
     add_custom_target(GLTFConvertMeshletCheck
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check/verify_meshlets.py"

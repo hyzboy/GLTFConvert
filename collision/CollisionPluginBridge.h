@@ -1,15 +1,12 @@
 #pragma once
 
 #include "CollisionPluginApi.h"
+#include <hgl/platform/Export.h>
 
-#if defined(_WIN32)
 #ifdef GLTF_COLLISION_BRIDGE_EXPORTS
-#define GLTF_COLLISION_BRIDGE_API __declspec(dllexport)
+    #define GLTF_COLLISION_BRIDGE_API HGL_API_EXPORT
 #else
-#define GLTF_COLLISION_BRIDGE_API __declspec(dllimport)
-#endif
-#else
-#define GLTF_COLLISION_BRIDGE_API __attribute__((visibility("default")))
+    #define GLTF_COLLISION_BRIDGE_API HGL_API_IMPORT
 #endif
 
 extern "C" GLTF_COLLISION_BRIDGE_API int GLTFDecomposeCollision(

@@ -92,6 +92,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", required=True, type=Path)
     parser.add_argument("--plugin-dir", required=True, type=Path)
+    parser.add_argument("--core", type=Path)
     parser.add_argument("--child", choices=("present", "missing"))
     args = parser.parse_args()
     bridge = args.bridge.resolve()
@@ -105,6 +106,16 @@ def main():
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "--bridge", str(bridge),
                             "--plugin-dir", str(args.plugin_dir.resolve()), "--child", mode],
                            cwd=work, env=env, check=True, timeout=120)
+    if args.core:
+        core = args.core.resolve()
+        if os.name == "nt":
+            dll_dir = os.add_dll_directory(str(core.parent))
+        library = ctypes.CDLL(str(core))
+        for symbol in ("GLTFConvert_InitDefaultOptions", "GLTFConvert_GetTexConvInfo",
+                       "GLTFConvert_Process"):
+            getattr(library, symbol)
+        if os.name == "nt":
+            dll_dir.close()
     print("Collision plugin checks passed")
 
 

@@ -1,13 +1,11 @@
 #pragma once
 
-#if defined(_WIN32)
-    #if defined(GLTFCONVERT_EXPORTS)
-        #define GLTFCONVERT_API __declspec(dllexport)
-    #else
-        #define GLTFCONVERT_API __declspec(dllimport)
-    #endif
+#include <hgl/platform/Export.h>
+
+#if defined(GLTFCONVERT_EXPORTS)
+    #define GLTFCONVERT_API HGL_API_EXPORT
 #else
-    #define GLTFCONVERT_API __attribute__((visibility("default")))
+    #define GLTFCONVERT_API HGL_API_IMPORT
 #endif
 
 #include <stdbool.h>

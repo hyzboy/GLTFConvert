@@ -41,7 +41,7 @@ GLTFConvert/
 | `nlohmann_json` | JSON 序列化/反序列化（vcpkg） |
 | `Vulkan SDK` | VkFormat 枚举（顶点属性格式） |
 | `MiniPack`（`minipack_writer`） | 二进制打包格式写入器（同仓 `src/Tools/MiniPack`） |
-| `CMCore` / `CMCoreType` | 碰撞插件加载与接口协议 |
+| `CMCore` / `CMCoreType` | 公共 API 导入导出标记、碰撞插件加载与接口协议 |
 | `meshoptimizer` | Meshlet 构建、简化与 Cluster LOD（子模块） |
 | `DGF-SDK`（`3rdpty/DGF-SDK`） | AMD DGF 块离线烘焙（DGFLib + DGFBaker） |
 | `Qt6`（可选） | GUI 外壳（vcpkg `qtbase`） |
@@ -456,3 +456,4 @@ file = "hero.geometry"
 - 静态路径（`--no-meshlet`）使用 `meshopt_optimizeVertexCache/Overdraw/VertexFetchRemap` 重排索引与顶点
 - 蒙皮/Morph 块与骨骼/动画/碰撞文件均为独立扩展，不改变 `.geometry` v5 既有头与 `.model` 契约；默认开关关闭时输出不变
 - 碰撞插件使用 CMCore 的 `InitPlugIn` 和版本化 `GetInterface`；插件结果由插件自身释放，不跨 CRT 转移所有权。
+- `GLTFConvertCore.h` 使用 CMCore 的 `hgl/platform/Export.h`；使用该 C ABI 的外部代码需包含 CMCore 的头文件目录。
