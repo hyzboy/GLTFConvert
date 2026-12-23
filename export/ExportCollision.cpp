@@ -1,12 +1,10 @@
 #include "ExportCollision.h"
+#include "CollisionPluginLoader.h"
 
 #include "pure/Model.h"
 #include "pure/Geometry.h"
 #include "mini_pack_builder.h"
 #include <meshoptimizer.h>
-
-#define ENABLE_VHACD_IMPLEMENTATION 1
-#include <VHACD.h>
 
 #include <cstring>
 #include <fstream>
@@ -35,13 +33,6 @@ namespace exporters
             uint32_t index_offset;
             uint32_t index_count;
             float center[3];
-        };
-
-        struct HullBuild
-        {
-            std::vector<float> verts;
-            std::vector<uint32_t> inds;
-            CollisionHullInfo info{};
         };
 
         std::string CollisionBaseName(const std::string &baseName, size_t index, size_t total)
@@ -83,9 +74,9 @@ namespace exporters
             return true;
         }
 
-        bool BuildVHACD(const pure::Geometry &g, bool single_hull, std::vector<float> &verts,
-                        std::vector<uint32_t> &inds, uint32_t &hull_count,
-                        std::vector<CollisionHullInfo> &hull_infos)
+        bool BuildConvexByPlugin(const pure::Geometry &g, bool single_hull, std::vector<float> &verts,
+                                 std::vector<uint32_t> &inds, uint32_t &hull_count,
+                                 std::vector<CollisionHullInfo> &hull_infos)
         {
             verts.clear(); inds.clear(); hull_count = 0; hull_infos.clear();
             if (!g.positions || g.positions->empty() || !g.indicesData || !g.indices) return false;
@@ -95,7 +86,15 @@ namespace exporters
             const size_t tri_count = g.indices->count / 3;
             if (tri_count == 0) return false;
 
-            std::vector<double> points(vc * 3);
+            const GLTFConvertCollisionProvider *plugin = exporters::GetCollisionPlugin("vhacd");
+            if (!plugin)
+            {
+                std::cerr << "[Collision] Convex/VHACD plugin not found "
+                             "(expected GLTFConvertCollisionVHACD.dll next to the executable/Core DLL)\n";
+                return false;
+            }
+
+            std::vector<float> points(vc * 3);
             for (size_t i = 0; i < vc; ++i)
             {
                 const glm::vec3 &p = (*g.positions)[i];
@@ -108,67 +107,47 @@ namespace exporters
                 tris[i] = src_idx[i];
             }
 
-            VHACD::IVHACD *vhacd = VHACD::CreateVHACD();
-            if (!vhacd) return false;
-            VHACD::IVHACD::Parameters params;
-            params.m_maxConvexHulls = single_hull ? 1u : 16u;
-            params.m_resolution = single_hull ? 100000u : 200000u;
-            params.m_maxNumVerticesPerCH = 64u;
-            // Deterministic single-threaded decomposition (no async scheduling variance).
-            params.m_asyncACD = false;
-            const bool ok = vhacd->Compute(points.data(), static_cast<uint32_t>(vc),
-                                           tris.data(), static_cast<uint32_t>(tri_count), params);
-            std::vector<HullBuild> builds;
-            if (ok)
+            GLTFConvertConvexDecomposeParams params{};
+            params.max_hulls = single_hull ? 1u : 16u;
+            params.resolution = single_hull ? 100000u : 200000u;
+            params.max_vertices_per_hull = 64u;
+            params.reserved = 0u;
+
+            GLTFConvertConvexDecomposeResult result{};
+            if (plugin->DecomposeConvex(points.data(), static_cast<uint32_t>(vc),
+                                        tris.data(), static_cast<uint32_t>(tri_count),
+                                        &params, &result) != 0)
+                return false;
+
+            if (!result.hulls || result.hull_count == 0)
             {
-                const uint32_t n = vhacd->GetNConvexHulls();
-                for (uint32_t h = 0; h < n; ++h)
-                {
-                    VHACD::IVHACD::ConvexHull ch;
-                    if (!vhacd->GetConvexHull(h, ch)) continue;
-                    if (ch.m_points.empty() || ch.m_triangles.empty()) continue;
-                    HullBuild hb;
-                    for (const auto &pt : ch.m_points)
-                    {
-                        hb.verts.push_back(static_cast<float>(pt.mX));
-                        hb.verts.push_back(static_cast<float>(pt.mY));
-                        hb.verts.push_back(static_cast<float>(pt.mZ));
-                    }
-                    for (const auto &t : ch.m_triangles)
-                    {
-                        hb.inds.push_back(t.mI0);
-                        hb.inds.push_back(t.mI1);
-                        hb.inds.push_back(t.mI2);
-                    }
-                    hb.info.center[0] = static_cast<float>(ch.m_center.GetX());
-                    hb.info.center[1] = static_cast<float>(ch.m_center.GetY());
-                    hb.info.center[2] = static_cast<float>(ch.m_center.GetZ());
-                    builds.push_back(std::move(hb));
-                }
-                // Stable order independent of internal multi-thread/store ordering.
-                std::sort(builds.begin(), builds.end(), [](const HullBuild &a, const HullBuild &b)
-                {
-                    for (int k = 0; k < 3; ++k)
-                        if (a.info.center[k] != b.info.center[k]) return a.info.center[k] < b.info.center[k];
-                    if (a.verts.size() != b.verts.size()) return a.verts.size() < b.verts.size();
-                    return a.verts < b.verts;
-                });
-                for (const auto &hb : builds)
-                {
-                    CollisionHullInfo info = hb.info;
-                    info.vertex_offset = static_cast<uint32_t>(verts.size() / 3);
-                    info.vertex_count = static_cast<uint32_t>(hb.verts.size() / 3);
-                    info.index_offset = static_cast<uint32_t>(inds.size());
-                    info.index_count = static_cast<uint32_t>(hb.inds.size());
-                    const uint32_t base = info.vertex_offset;
-                    verts.insert(verts.end(), hb.verts.begin(), hb.verts.end());
-                    for (uint32_t idx : hb.inds) inds.push_back(base + idx);
-                    hull_infos.push_back(info);
-                }
-                hull_count = static_cast<uint32_t>(hull_infos.size());
+                plugin->FreeResult(&result);
+                return false;
             }
-            vhacd->Release();
-            return ok && !verts.empty() && !inds.empty();
+
+            for (uint32_t h = 0; h < result.hull_count; ++h)
+            {
+                const GLTFConvertConvexHull &hull = result.hulls[h];
+                if (!hull.vertices || hull.vertex_count == 0 || !hull.indices || hull.index_count == 0 ||
+                    hull.index_count % 3 != 0)
+                    continue;
+                CollisionHullInfo info{};
+                info.center[0] = hull.center[0];
+                info.center[1] = hull.center[1];
+                info.center[2] = hull.center[2];
+                info.vertex_offset = static_cast<uint32_t>(verts.size() / 3);
+                info.vertex_count = hull.vertex_count;
+                info.index_offset = static_cast<uint32_t>(inds.size());
+                info.index_count = hull.index_count;
+                const uint32_t base = info.vertex_offset;
+                verts.insert(verts.end(), hull.vertices, hull.vertices + static_cast<size_t>(hull.vertex_count) * 3);
+                for (uint32_t i = 0; i < hull.index_count; ++i)
+                    inds.push_back(base + hull.indices[i]);
+                hull_infos.push_back(info);
+            }
+            plugin->FreeResult(&result);
+            hull_count = static_cast<uint32_t>(hull_infos.size());
+            return !verts.empty() && !inds.empty();
         }
 
         bool WriteCollisionFile(const std::filesystem::path &path, const CollisionHeader &hdr,
@@ -229,7 +208,7 @@ namespace exporters
             }
             else if (mode == CollisionConvex || mode == CollisionVHACD)
             {
-                ok = BuildVHACD(g, mode == CollisionConvex, verts, inds, hull_count, hull_infos);
+                ok = BuildConvexByPlugin(g, mode == CollisionConvex, verts, inds, hull_count, hull_infos);
             }
             if (!ok)
             {

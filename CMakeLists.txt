@@ -243,6 +243,8 @@ set(EXPORT_FILES
     export/ExportProxies.h
     export/ExportCollision.cpp
     export/ExportCollision.h
+    export/CollisionPluginLoader.cpp
+    export/CollisionPluginLoader.h
     export/ExportSkinAnim.cpp
     export/ExportSkinAnim.h
     export/ExportPureModel.cpp
@@ -344,8 +346,36 @@ target_link_libraries(GLTFConvertCore PRIVATE
     DGFBaker
 )
 
+# ── 碰撞凸包分解插件（独立编译的 DLL，运行时由 GLTFConvertCore 按目录扫描加载）──
+set(COLLISION_PLUGIN_VHACD_TARGET GLTFConvertCollisionVHACD)
+add_library(GLTFConvertCollisionVHACD SHARED
+    collision/CollisionPluginApi.h
+    collision/vhacd/VHACDPlugin.cpp
+)
+target_include_directories(GLTFConvertCollisionVHACD PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/collision"
+)
+target_compile_definitions(GLTFConvertCollisionVHACD PRIVATE NOMINMAX)
+set_target_properties(GLTFConvertCollisionVHACD PROPERTIES
+    OUTPUT_NAME "GLTFConvertCollisionVHACD"
+    PREFIX ""
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    FOLDER "${GLTFCONVERT_FOLDER}"
+)
+if (MSVC)
+    set_property(TARGET GLTFConvertCollisionVHACD PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endif()
+
 add_executable(GLTFConvert
     cli/main.cpp
+)
+add_dependencies(GLTFConvert GLTFConvertCollisionVHACD)
+add_custom_command(TARGET GLTFConvert POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:GLTFConvertCollisionVHACD>"
+            "$<TARGET_FILE_DIR:GLTFConvert>/"
+    COMMENT "Deploy collision decomposer plugin next to GLTFConvert"
 )
 
 target_compile_definitions(GLTFConvert PRIVATE

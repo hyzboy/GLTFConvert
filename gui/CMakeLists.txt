@@ -42,6 +42,16 @@ target_link_libraries(GLTFConvertQt
         Qt6::Core Qt6::Gui Qt6::Widgets
 )
 
+if(TARGET GLTFConvertCollisionVHACD)
+    add_dependencies(GLTFConvertQt GLTFConvertCollisionVHACD)
+    add_custom_command(TARGET GLTFConvertQt POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:GLTFConvertCollisionVHACD>"
+                "$<TARGET_FILE_DIR:GLTFConvertQt>/"
+        COMMENT "Deploy collision decomposer plugin next to GLTFConvertQt"
+    )
+endif()
+
 set_target_properties(GLTFConvertQt PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:GLTFConvertQt>"
 )
