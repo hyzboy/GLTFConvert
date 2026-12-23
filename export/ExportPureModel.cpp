@@ -23,7 +23,8 @@
 
 namespace exporters
 {
-    static void WriteStatsJson(const pure::Model &sm, const std::filesystem::path &targetDir, const std::string &baseName)
+    static void WriteStatsJson(const pure::Model &sm, const std::filesystem::path &targetDir, const std::string &baseName,
+                               bool dgf_enabled)
     {
         nlohmann::json j;
         j["schema"] = 1;
@@ -53,7 +54,7 @@ namespace exporters
         j["geometry"]["triangles"] = totalTriangles;
         j["geometry"]["clusters"] = totalClusters;
         j["geometry"]["lod_groups"] = totalGroups;
-        j["geometry"]["dgf_enabled"] = false;
+        j["geometry"]["dgf_enabled"] = dgf_enabled;
 
         bool first = true;
         glm::vec3 bmin(0), bmax(0);
@@ -174,7 +175,7 @@ namespace exporters
             (exportOptions.collision_mode != 0) ? ListCollisionFiles(sm) : std::vector<std::string>{};
         if(!ExportMeshes(sm,targetDir)) return false;
         if(exportOptions.write_stats_json)
-            WriteStatsJson(sm,targetDir,baseName);
+            WriteStatsJson(sm,targetDir,baseName,exportOptions.geometry.dgf_enabled);
 
         if(exportImagesFlag)
         {
